@@ -733,9 +733,32 @@ def _change_line(now, ref, label: str) -> str:
             f";  n = 0 alone: RMS {c.rms_n0:.2e}, peak {c.peak_n0:.2e}")
 
 
+#: re_density_figure's ``flow`` choices: which toroidal harmonics of u the
+#: E x B streamlines are drawn from.
+FLOW_CHOICES = {"kink": "n > 0 part (the kink)", "all": "every n (with the n = 0 rotation)"}
+
+
+def _draw_exb_flow(ax, restart: Path, phi: float, which: str) -> str:
+    """E x B streamlines (diagnostics.re_flow) over ``ax``, line width
+    following the speed. Returns a caption with the largest speed."""
+    from ashen.diagnostics.re_flow import read_exb_flow
+
+    flow = read_exb_flow(restart)
+    R, Z, v_R, v_Z = flow.velocity_on_grid(np.deg2rad(phi), perturbation=(which == "kink"))
+    speed = np.ma.hypot(v_R, v_Z)
+    top = float(speed.max()) if speed.count() else 0.0
+    what = "n > 0" if which == "kink" else "all n"
+    if not top > 0.0:
+        return f"E×B flow ({what}): none in this restart"
+    width = 0.3 + 2.2 * (speed / top).filled(0.0)
+    ax.streamplot(R, Z, v_R.filled(np.nan), v_Z.filled(np.nan), color=_INK,
+                  linewidth=width, density=1.3, arrowsize=0.8)
+    return f"lines: E×B flow ({what}), width ∝ speed, max {top:.3g} m/s"
+
+
 def re_density_figure(
     run_dir: Path | str, step: int, *, phi: float = 0.0, perturbation: bool = False,
-    reference_step: int | None = None, levels: int = 24,
+    reference_step: int | None = None, levels: int = 24, flow: str | None = None,
 ):
     """The runaway density of the RE fluid at one restart, read from the
     restart file itself (diagnostics.re_density).
@@ -751,8 +774,14 @@ def re_density_figure(
     the difference, all harmonics and n = 0 alone) since the first restart
     and since the previous one.
 
+    ``flow`` ("kink" or "all", see :data:`FLOW_CHOICES`) draws the poloidal
+    E x B flow at the same ``phi`` as streamlines over the map
+    (diagnostics.re_flow): the flow that carries n_RE.
+
     Drawn on the grid nodes: good for looking, not for measuring.
     """
+    if flow is not None and flow not in FLOW_CHOICES:
+        raise ValueError(f"flow must be one of {list(FLOW_CHOICES)} or None, got {flow!r}")
     from matplotlib.tri import Triangulation
 
     from ashen.diagnostics.re_density import read_re_density, sample_nodes
@@ -804,9 +833,11 @@ def re_density_figure(
     if edge < 1.0:
         ax_map.tricontour(mesh, psi_n, levels=[edge], colors=_INK, linewidths=1.2)
     ax_map.plot(now.R[axis], now.Z[axis], "+", color=_INK, ms=9, mew=1.5)
+    caption = _draw_exb_flow(ax_map, paths.restart(step), phi, flow) if flow else ""
     ax_map.set_aspect("equal")
     when = "" if not np.isfinite(now.time) else f", t = {now.time * 1e3:.4g} ms"
-    _style(ax_map, "R [m]", "Z [m]", rf"Runaway density at $\phi$ = {phi:g}°, step {step}{when}")
+    _style(ax_map, "R [m]" + (f"\n{caption}" if caption else ""), "Z [m]",
+           rf"Runaway density at $\phi$ = {phi:g}°, step {step}{when}")
 
     # the map's field along the horizontal line through the magnetic axis
     z_cut = float(now.Z[axis])
@@ -1981,7 +2012,8 @@ def poincare_view(run_dir: Path | str = "."):
 
 def re_density_view(run_dir: Path | str = "."):
     """The runaway density map (re_density_figure) with a step selector, a
-    toroidal angle and a switch to the n > 0 part alone."""
+    toroidal angle, a switch to the n > 0 part alone and the E x B flow
+    over the map."""
     w = _widgets()
     steps = restart_steps(Path(run_dir))
     if not steps:
@@ -1995,16 +2027,18 @@ def re_density_view(run_dir: Path | str = "."):
                       continuous_update=False)
     part = w.Checkbox(value=False, description="n > 0 part only", indent=False,
                       layout=w.Layout(width="auto"))
+    flow = w.Dropdown(options=[("off", None)] + [(label, key) for key, label in FLOW_CHOICES.items()],
+                      value=None, description="E×B flow", layout=w.Layout(width="auto"))
     out = _canvas(w)
 
     def redraw(*_):
         _show(out, lambda: re_density_figure(run_dir, step.value, phi=phi.value,
-                                             perturbation=part.value))
+                                             perturbation=part.value, flow=flow.value))
 
-    for control in (step, phi, part):
+    for control in (step, phi, part, flow):
         control.observe(redraw, names="value")
     redraw()
-    return w.VBox([w.HBox([step, phi, part]), out])
+    return w.VBox([w.HBox([step, phi, part, flow]), out])
 
 
 def _steps_summary(steps: list[int]) -> str:

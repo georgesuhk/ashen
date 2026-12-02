@@ -214,9 +214,11 @@ def test_view_redraws_on_each_control_and_refuses_a_run_without_the_re_fluid(run
     from ashen import viewer
 
     controls, canvas = viewer.re_density_view(run).children
-    step, phi, part = controls.children
+    step, phi, part, flow = controls.children
     assert step.value == 200 and bytes(canvas.children[0].value[:4]) == b"\x89PNG"
-    for control, value in ((step, 0), (phi, 90), (part, True)):
+    assert flow.value is None
+    _set_u(run / "jorek00000.h5", lambda R, Z: 1e-3 * Z, n1=lambda R, Z: 1e-4 * R)
+    for control, value in ((step, 0), (phi, 90), (part, True), (flow, "kink")):
         before = bytes(canvas.children[0].value)
         control.value = value
         assert bytes(canvas.children[0].value) != before
@@ -227,3 +229,72 @@ def test_view_redraws_on_each_control_and_refuses_a_run_without_the_re_fluid(run
     assert isinstance(refused, w.HTML) and "not a run with the RE fluid" in refused.value
     with pytest.raises(ValueError, match="not a run with the RE fluid"):
         viewer.re_density_figure(run, 0)
+
+
+# --- E x B flow (diagnostics.re_flow) ------------------------------------------------
+
+
+def _set_u(path, n0, *, n1=None):
+    """Overwrite u in a restart written by _restart: harmonic 1 (n = 0) =
+    n0(R, Z), harmonic 2 (cos phi) = n1(R, Z)."""
+    with h5py.File(path, "a") as f:
+        values = f["values"][()]
+        R, Z = f["x"][0, 0, 0, :], f["x"][1, 0, 0, :]
+        values[1, 0, :, :] = 0.0
+        values[1, 0, 0] = n0(R, Z)
+        if n1 is not None:
+            values[1, 0, 1] = n1(R, Z)
+        del f["values"]
+        f["values"] = values
+
+
+@pytest.mark.parametrize("u, v_R, v_Z", [
+    (lambda R, Z: 0.02 * Z, lambda R, Z: -0.02 * R, lambda R, Z: 0.0 * R),
+    (lambda R, Z: 0.02 * R, lambda R, Z: 0.0 * R, lambda R, Z: 0.02 * R),
+])
+def test_exb_velocity_is_jorek_s_v_exb(tmp_path, u, v_R, v_Z):
+    """V_ExB_R = -R du/dZ / fact_time, V_ExB_Z = R du/dR / fact_time
+    (mod_expression.f90:2310), exactly for a linear u."""
+    from ashen.diagnostics.re_flow import read_exb_flow
+
+    _restart(tmp_path / "jorek00000.h5")
+    _set_u(tmp_path / "jorek00000.h5", u)
+    flow = read_exb_flow(tmp_path / "jorek00000.h5")
+    assert flow.fact_time == 2.0e-9                       # the restart's sqrt_mu0_rho0
+    R, Z, vR, vZ = flow.velocity_on_grid(0.0, n_grid=40)
+    RR, ZZ = np.meshgrid(R, Z)
+    inside = ~vR.mask
+    assert inside.sum() > 600 and vR.mask[0, 0]            # masked outside the circular grid
+    np.testing.assert_allclose(vR[inside], (v_R(RR, ZZ) / 2.0e-9)[inside], rtol=1e-6, atol=1e-3)
+    np.testing.assert_allclose(vZ[inside], (v_Z(RR, ZZ) / 2.0e-9)[inside], rtol=1e-6, atol=1e-3)
+
+
+def test_exb_flow_follows_the_toroidal_angle_and_can_leave_out_n0(tmp_path):
+    from ashen.diagnostics.re_flow import read_exb_flow
+
+    _restart(tmp_path / "jorek00000.h5")
+    _set_u(tmp_path / "jorek00000.h5", lambda R, Z: 0.02 * Z, n1=lambda R, Z: 0.01 * R)
+    flow = read_exb_flow(tmp_path / "jorek00000.h5")
+    _, _, vR, vZ = flow.velocity_on_grid(0.0, perturbation=True, n_grid=30)
+    assert np.ma.abs(vR).max() < 1e-3 and np.ma.max(vZ) > 0      # cos(0) = 1: only the n = 1 part
+    _, _, vR, vZ = flow.velocity_on_grid(np.pi / 2, perturbation=True, n_grid=30)
+    assert np.ma.abs(vZ).max() < 1e-3                             # cos(pi/2) = 0
+    _, _, vR, vZ = flow.velocity_on_grid(np.pi, perturbation=False, n_grid=30)
+    assert np.ma.max(vZ) < 0 and np.ma.min(vR) < 0                # n = 1 reversed, n = 0 kept
+
+
+def test_figure_draws_the_flow_over_the_density_map(run):
+    from matplotlib.collections import LineCollection
+    from ashen import viewer
+
+    plain = viewer.re_density_figure(run, 200)
+    _set_u(run / "jorek00200.h5", lambda R, Z: 0.0 * R, n1=lambda R, Z: 1e-4 * (R - 1.5) * Z)
+    fig = viewer.re_density_figure(run, 200, flow="kink")
+    ax_map = fig.axes[0]
+    assert sum(isinstance(c, LineCollection) for c in ax_map.collections) > \
+        sum(isinstance(c, LineCollection) for c in plain.axes[0].collections)
+    assert "E×B flow (n > 0), width ∝ speed, max" in ax_map.get_xlabel()
+    assert "Runaway density" in ax_map.get_title(loc="left")       # the n_RE map is still there
+    assert "none in this restart" in viewer.re_density_figure(run, 0, flow="all").axes[0].get_xlabel()
+    with pytest.raises(ValueError, match="flow must be one of"):
+        viewer.re_density_figure(run, 200, flow="n=1")
