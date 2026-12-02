@@ -16,10 +16,15 @@ from pathlib import Path
 
 import numpy as np
 
-from ashen.diagnostics.connection_length import smooth_ignoring_inf
+from ashen.diagnostics.connection_length import ThetaConnectionLengths, smooth_ignoring_inf
 from ashen.plotting import DEFAULT_DPI, style
 
-__all__ = ["draw_connection_length_map", "plot_connection_length_map"]
+__all__ = [
+    "draw_connection_length_map",
+    "plot_connection_length_map",
+    "draw_theta_connection_length_map",
+    "plot_theta_connection_length_map",
+]
 
 #: Legacy hardcoded bounds (data_jorek.py:605-606,655) -- connection lengths
 #: below/above these saturate the colour scale. Kept as-is; not a physics
@@ -105,6 +110,112 @@ def plot_connection_length_map(
         fig, ax = plt.subplots(figsize=figsize)
         pcm = draw_connection_length_map(ax, matrix, x, psi_n, log=log, smooth=smooth, xlabel=xlabel)
         fig.colorbar(pcm, ax=ax, label="Connection Length [m]")
+        fig.tight_layout()
+        fig.savefig(out_path, dpi=dpi)
+    plt.close(fig)
+    return out_path
+
+
+def _row_edges(values: np.ndarray) -> np.ndarray:
+    """Cell edges for the psi_n rows: midway between neighbours, the outer
+    rows extended by half their neighbour gap (0.05 for a lone row)."""
+    v = np.asarray(values, dtype=float)
+    if v.size == 1:
+        return np.array([v[0] - 0.05, v[0] + 0.05])
+    mids = 0.5 * (v[1:] + v[:-1])
+    return np.concatenate([[v[0] - (mids[0] - v[0])], mids, [v[-1] + (v[-1] - mids[-1])]])
+
+
+def _periodic_theta_edges(theta: np.ndarray) -> np.ndarray:
+    """Cell edges for sorted angular samples on a circle: each sample owns
+    the arc up to halfway to its neighbours, wrapping last -> first. The
+    edges may run past [-pi, pi]; the caller draws shifted copies."""
+    if theta.size == 1:
+        return np.array([theta[0] - np.pi, theta[0] + np.pi])
+    wrap = 0.5 * (theta[-1] + theta[0] + 2 * np.pi)
+    mids = 0.5 * (theta[1:] + theta[:-1])
+    return np.concatenate([[wrap - 2 * np.pi], mids, [wrap]])
+
+
+def draw_theta_connection_length_map(
+    ax,
+    data: ThetaConnectionLengths,
+    psi_n: np.ndarray,
+    *,
+    log: bool = True,
+    show_samples: bool = True,
+) -> "object | None":
+    """Each psi_n row is split into cells, one per angular sample, coloured
+    by that field line's own connection length. Samples are not evenly
+    spaced in theta (they are evenly spaced along the flux-surface file), so
+    each row gets its own cell edges. Same colour scale and confined-line
+    (black) convention as :func:`draw_connection_length_map`. Returns the
+    mappable, or None if no row had any samples.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import LogNorm, Normalize
+
+    cmap = plt.get_cmap("RdYlGn_r").with_extremes(bad="black")
+    norm = LogNorm(vmin=_LOG_VMIN, vmax=_LOG_VMAX) if log else Normalize(vmin=0.0, vmax=_LINEAR_VMAX)
+
+    order = np.argsort(psi_n)
+    psi_sorted = np.asarray(psi_n, dtype=float)[order]
+    y_edges = _row_edges(psi_sorted)
+
+    pcm = None
+    for row, i in enumerate(order):
+        th, L = data.theta[i], data.length[i]
+        if th.size == 0:
+            continue
+        x_edges = _periodic_theta_edges(th)
+        Z = np.ma.masked_where(~np.isfinite(L), L)[None, :]
+        Y = np.array([[y_edges[row]], [y_edges[row + 1]]]) * np.ones((1, x_edges.size))
+        for shift in (-2 * np.pi, 0.0, 2 * np.pi):
+            X = np.vstack([x_edges + shift, x_edges + shift])
+            pcm = ax.pcolormesh(X, Y, Z, cmap=cmap, norm=norm, shading="flat")
+        if show_samples:
+            # mid-grey: visible on both the colour map and black (confined) cells
+            ax.plot(th, np.full(th.size, psi_sorted[row]), ".", color="0.5", ms=1.5)
+
+    ax.set_xlim(-np.pi, np.pi)
+    ax.set_ylim(y_edges[0], y_edges[-1])
+    ax.set_xticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
+    ax.set_xticklabels([r"$-\pi$", r"$-\pi/2$", "0", r"$\pi/2$", r"$\pi$"])
+    ax.set_xlabel(r"$\theta$ of start point (about the magnetic axis)")
+    ax.set_ylabel(r"$\Psi_N$")
+    return pcm
+
+
+def plot_theta_connection_length_map(
+    data: ThetaConnectionLengths,
+    psi_n: np.ndarray,
+    step: int,
+    out_dir: Path | str,
+    *,
+    true_time: float | None = None,
+    log: bool = True,
+    figsize: tuple[float, float] = (7, 5),
+    dpi: int = DEFAULT_DPI,
+) -> Path | None:
+    """Draw and save one step's LCtheta figure. None (nothing written) if
+    no requested surface has cached lines."""
+    import matplotlib.pyplot as plt
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"LCtheta_{step}.png"
+
+    with style():
+        fig, ax = plt.subplots(figsize=figsize)
+        pcm = draw_theta_connection_length_map(ax, data, np.asarray(psi_n), log=log)
+        if pcm is None:
+            plt.close(fig)
+            return None
+        fig.colorbar(pcm, ax=ax, label="Connection Length [m]")
+        title = f"step {step}"
+        if true_time is not None:
+            title += rf", t = {true_time * 1e6:.1f} $\mu s$"
+        ax.set_title(title)
         fig.tight_layout()
         fig.savefig(out_path, dpi=dpi)
     plt.close(fig)

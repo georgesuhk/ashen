@@ -53,7 +53,11 @@ from ashen.namelist import NamelistError, read_boundary_points
 from ashen.comparisons import Comparison, Dataset, load_comparisons
 from ashen.config import SiteConfigError, load_site
 from ashen.diagnostics.cached_steps import CACHED_STEP_DIAGS, cached_steps
-from ashen.diagnostics.connection_length import connection_length_matrix
+from ashen.diagnostics.connection_length import (
+    AxisRecoveryError,
+    connection_length_matrix,
+    theta_connection_lengths,
+)
 from ashen.diagnostics.four_modes import (
     DELTA_B,
     DELTA_B_OVER_B,
@@ -103,7 +107,10 @@ from ashen.jorek2 import Jorek2Error, Jorek2Run, enable_tool_output, run_zero_d
 from ashen.logfile import LogfileError, extract_from_file, r_axis
 from ashen.paths import RunPaths, read_float
 from ashen.plotting.colors import DISCRETE_PALETTE
-from ashen.plotting.connection_length import plot_connection_length_map
+from ashen.plotting.connection_length import (
+    plot_connection_length_map,
+    plot_theta_connection_length_map,
+)
 from ashen.plotting.four_modes import plot_mode_amplitudes, plot_mode_radial
 from ashen.plotting.particle_exits import (
     animate_exit_histograms,
@@ -146,7 +153,7 @@ from ashen.particle_programs import DIAG_FILES, SETTINGS_FILE, find_diag_file
 from ashen.ptracing import LOG_FILE, other_traces, ptrace_dir, ptrace_label, traced_start
 
 DIAG_CHOICES = (
-    "poincare", "connection_length", "four", "profiles", "theta_hist", "wetted_fraction",
+    "poincare", "connection_length", "lc_theta", "four", "profiles", "theta_hist", "wetted_fraction",
     "scan_map", "particles", "particle_exits", "particle_wetted", "particle_loss",
     "re_current",
 )
@@ -172,6 +179,7 @@ COMPARISON_ONLY_DIAGS = ("scan_map",)
 ANALYSE_FOR_DIAG = {
     "poincare": "poincare",
     "connection_length": "poincare",
+    "lc_theta": "poincare",
     "theta_hist": "poincare",
     "wetted_fraction": "poincare",
     "four": "four",
@@ -376,7 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--linear", action="store_true",
-        help="connection_length: linear colour scale instead of the default log",
+        help="connection_length, lc_theta: linear colour scale instead of the default log",
     )
     parser.add_argument(
         "--smooth", action="store_true",
@@ -384,7 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--psi-range", type=float, nargs=2, metavar=("MIN", "MAX"), default=None,
-        help="connection_length: restrict the plotted psi_n axis to [MIN, MAX] "
+        help="connection_length, lc_theta: restrict the plotted psi_n axis to [MIN, MAX] "
         "(applied on top of the case's lc_psi_n_in, or psi_n_in if unset)",
     )
     parser.add_argument(
@@ -719,6 +727,69 @@ def _plot_poincare(
         print(f"  step {step}: {outputs[step]}")
 
 
+def _lc_psi_n_in(case: Case, psi_range: tuple[float, float] | None) -> list[float] | None:
+    """The psi_n_in a connection-length figure plots: lc_psi_n_in (else
+    psi_n_in), bounds-filtered by --psi-range. None (reported) if empty."""
+    psi_n_in = case.lc_psi_n_in if case.lc_psi_n_in is not None else case.psi_n_in
+    if psi_range is not None:
+        lo, hi = psi_range
+        psi_n_in = [p for p in psi_n_in if lo <= p <= hi]
+        if not psi_n_in:
+            print(f"  error: no psi_n_in within range {psi_range}")
+            return None
+    return psi_n_in
+
+
+def _plot_lc_theta(
+    case: Case,
+    paths: RunPaths,
+    steps: list[int],
+    *,
+    log: bool,
+    dpi: int | None,
+    psi_range: tuple[float, float] | None = None,
+    n_workers: int = 1,
+) -> None:
+    """One LCtheta figure per step: each field line's own connection length
+    against the psi_n and poloidal angle it started at -- the spread the
+    LC map's per-surface harmonic mean averages away."""
+    real_psi_edge = read_float(paths.real_psi_edge)
+    try:
+        R0 = r_axis(paths.log)
+    except LogfileError as exc:
+        print(f"  error: {exc}")
+        return
+    psi_n_in = _lc_psi_n_in(case, psi_range)
+    if psi_n_in is None:
+        return
+    psi_n_targets = [p * real_psi_edge for p in psi_n_in]
+
+    true_times = _read_true_times(case, paths, steps, n_workers=n_workers)
+    kwargs = _dpi_kwargs(dpi)
+    for i, step in enumerate(steps):
+        records = read_step(paths, step)
+        if not records:
+            print(f"  step {step}: no Poincare cache, skipped (run analyse --diag poincare)")
+            continue
+        try:
+            data = theta_connection_lengths(
+                records, psi_n_targets, real_psi_edge=real_psi_edge, R0=R0,
+            )
+        except AxisRecoveryError as exc:
+            print(f"  step {step}: skipped, cannot place start points in theta -- {exc}")
+            continue
+        out = plot_theta_connection_length_map(
+            data, psi_n_in, step, paths.figures_dir,
+            true_time=None if true_times is None else true_times[i],
+            log=log, **kwargs,
+        )
+        if out is None:
+            print(f"  step {step}: no cached line of the requested psi_n_in has a "
+                  "known start point, skipped (a legacy .npz cache records none)")
+        else:
+            print(f"  {out}")
+
+
 def _plot_connection_length(
     case: Case,
     paths: RunPaths,
@@ -737,13 +808,9 @@ def _plot_connection_length(
         print(f"  error: {exc}")
         return
 
-    psi_n_in = case.lc_psi_n_in if case.lc_psi_n_in is not None else case.psi_n_in
-    if psi_range is not None:
-        lo, hi = psi_range
-        psi_n_in = [p for p in psi_n_in if lo <= p <= hi]
-        if not psi_n_in:
-            print(f"  error: no psi_n_in within range {psi_range}")
-            return
+    psi_n_in = _lc_psi_n_in(case, psi_range)
+    if psi_n_in is None:
+        return
 
     psi_n_targets = [p * real_psi_edge for p in psi_n_in]
     records_by_step = {step: read_step(paths, step) for step in steps}
@@ -2607,6 +2674,11 @@ def _run_case(
         _plot_connection_length(
             case, paths, step_lists["connection_length"],
             log=log, smooth=smooth, dpi=dpi, psi_range=psi_range, n_workers=n_workers,
+        )
+    if "lc_theta" in diags:
+        _plot_lc_theta(
+            case, paths, step_lists["lc_theta"],
+            log=log, dpi=dpi, psi_range=psi_range, n_workers=n_workers,
         )
     if "four" in diags:
         _plot_four_modes(

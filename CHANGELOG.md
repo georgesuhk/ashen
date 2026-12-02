@@ -4,6 +4,20 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-02: `plot --diag lc_theta`: connection length against poloidal angle
+
+- New plot diag `lc_theta`: one `poinc_dir/LCtheta_<step>.png` per step, with
+  each field line's own connection length placed at the psi_n and poloidal
+  angle it started from. The LC map's per-surface harmonic mean averages
+  this spread away.
+- Use: `plot --diag lc_theta --step <STEP>`. Honours `lc_psi_n_in`,
+  `--psi-range` and `--linear`; `[cases.NAME.lc_theta] steps` overrides the
+  case's steps. Reads the existing Poincare cache, so nothing new to gather.
+  Raise `ang_sample_freq` for finer theta.
+- The start angle is measured about the step's own magnetic axis, which is
+  recovered exactly from the cached punctures' (R, Z, theta). The LC/LCTT
+  numbers are unchanged.
+
 ## 2026-11-23: shotfile `jorek_source`: the JOREK checkout the exe was built from
 
 - New shotfile key `jorek_source` (path; absolute, or relative to the folder

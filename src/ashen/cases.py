@@ -65,7 +65,8 @@ RE_CURRENT_COORDS = ("Psi_N", "R")
 
 #: [cases.NAME.<diag>] step-override table names -- union of both CLIs' DIAG_CHOICES.
 _DIAG_NAMES = (
-    "zerod", "poincare", "profiles", "four", "connection_length", "theta_hist", "re_current",
+    "zerod", "poincare", "profiles", "four", "connection_length", "lc_theta", "theta_hist",
+    "re_current",
 )
 
 

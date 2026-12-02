@@ -1263,6 +1263,34 @@ traced during gathering renders as a visible black cell rather than an
 error -- widening `lc_psi_n_in` beyond what was gathered doesn't add real
 data, only `analyse --diag poincare` with a wider/denser `psi_n_in` does.
 
+### Connection length against poloidal angle (`lc_theta`)
+
+`plot --diag lc_theta` writes `poinc_dir/LCtheta_<step>.png`, one per step:
+psi_n on the y-axis, the poloidal angle each field line *started* at on the
+x-axis, coloured by that line's own connection length. It shows the spread
+in theta that the LC/LCTT maps average away. Each LC cell is the harmonic
+mean of one row of this figure. It reads the same Poincare cache as
+`connection_length`, with the same psi_n selection (`lc_psi_n_in`,
+`--psi-range`), colour scale (`--linear`) and confined-line convention
+(black). Pick the time with `--step`:
+
+```bash
+python ~/ashen/bin/plot --case "qa2.1_g2.3/eta1e-3_RE" --diag lc_theta --step 4200
+```
+
+- theta is `atan2(Z - Z_axis, R - R_axis)`, the convention jorek2_poincare
+  uses for its stored thetas. The axis moves during the run and is not
+  logged per step, so it is recovered from the step's own cached punctures
+  (each one's stored theta puts the axis on a line through it; a least-squares
+  fit, checked to reproduce every theta to 1e-3 rad). A step where no single
+  axis fits is skipped with a message.
+- Angular resolution is `ang_sample_freq` (default 8). Raise it in
+  cases.toml and re-run `analyse --diag poincare`: the existing samples are
+  kept and only the new ones are traced. Grey dots mark the samples; they
+  are evenly spaced along the flux surface, not in theta, so each row's
+  cells have their own widths.
+- Legacy `.npz` caches record no start points, so they give no figure.
+
 ### Highlighting rational surfaces in Poincare plots
 
 Setting `poincare_highlight = true` (plus `modes`, the same `[m, n]` pairs
