@@ -193,7 +193,7 @@ subroutine initialise_parameters(my_id, filename)
 implicit none
 namelist /in1/  tstep, nstep, eta, visco,                          &
                 central_density, freeboundary,                     &
-                Dre_num, Dre_par
+                Dre_num, Dre_par, bcs, fbnd
 end subroutine
 """
 
@@ -234,6 +234,32 @@ def test_namelist_options_known_parameter_is_applied(synthetic_campaign, tmp_pat
         assert effective_fields(run_dir / name)["visco"] == pytest.approx(5e-7)
 
 
+def test_namelist_options_element_and_component_keys_are_checked_by_variable(
+    synthetic_campaign, tmp_path, symlinks_maybe_bypassed,
+):
+    """namelist /in1/ declares variables (bcs, fbnd); a key may assign to an
+    element or a derived-type component of one."""
+    site, template_dir, params = synthetic_campaign
+    _write_model(site)
+    params = dataclasses.replace(
+        params, exe="jorek_model600_fixed_T_rho",
+        namelist_options={"bcs(:)%dirichlet%nre": False, "fbnd(2:4)": 0.0},
+    )
+    run_dir = tmp_path / "rundir"
+    (site.exe / "jorek_model600_fixed_T_rho").write_text("#!/bin/sh\n")
+
+    prepare_run(params, site, run_dir, dry_run=False)
+
+    for name in ("in_main", "in_main_r"):
+        fields = effective_fields(run_dir / name)
+        assert fields["bcs(:)%dirichlet%nre"] is False
+        assert fields["fbnd(2:4)"] == 0.0
+
+    bad = dataclasses.replace(params, namelist_options={"bcz(:)%dirichlet%nre": False})
+    with pytest.raises(ShotfileError, match=r"bcz\(:\)%dirichlet%nre"):
+        prepare_run(bad, site, tmp_path / "other", dry_run=True)
+
+
 def test_namelist_options_without_model_number_in_exe_raises(synthetic_campaign, tmp_path):
     site, template_dir, params = synthetic_campaign
     params = dataclasses.replace(params, namelist_options={"visco": 5e-7})
@@ -253,7 +279,8 @@ def test_namelist_options_missing_model_source_raises(synthetic_campaign, tmp_pa
 
 
 PATCHED_MODEL_SOURCE = MODEL_SOURCE.replace(
-    "                Dre_num, Dre_par\n", "                Dre_num, Dre_par, nre_exb_compr_fix\n"
+    "                Dre_num, Dre_par, bcs, fbnd\n",
+    "                Dre_num, Dre_par, bcs, fbnd, nre_exb_compr_fix\n",
 )
 
 

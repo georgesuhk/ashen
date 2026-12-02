@@ -12,6 +12,7 @@ import pytest
 
 from ashen.namelist import (
     NamelistError,
+    base_name,
     effective_fields,
     format_boundary_block,
     fortran_literal,
@@ -424,3 +425,24 @@ def test_standalone_and_namelist_blocks_agree(tmp_path, namelist):
 def test_format_boundary_block_can_format_psi_separately():
     block = format_boundary_block([1.234567891], [-0.5], [0.876], ".6f", ".2f")
     assert block[1] == "R_boundary(  1) = 1.234568, Z_boundary(  1) = -0.500000, psi_boundary(  1) = 0.88"
+
+
+def test_derived_type_component_keys_read_back_whole(tmp_path):
+    path = tmp_path / "in_main"
+    path.write_text(
+        " &in1\n bcs(:)%dirichlet%nre = .f.\n bcs(1) % natural % rho = .t., eta = 1d-3\n"
+        " fbnd(2:4) = 0.\n&end\n", encoding="utf-8")
+    fields = effective_fields(path)
+    assert fields["bcs(:)%dirichlet%nre"] is False
+    assert fields["bcs(1)%natural%rho"] is True
+    assert fields["eta"] == 1e-3 and fields["fbnd(2:4)"] == 0.0
+    assert "nre" not in fields
+
+    set_fields(path, {"bcs(:)%dirichlet%nre": True})
+    assert read_field(path, "bcs(:)%dirichlet%nre") is True
+
+
+def test_base_name_is_the_declared_variable():
+    assert base_name("bcs(:)%dirichlet%nre") == "bcs"
+    assert base_name(" FBND( 2:4 )") == "fbnd"
+    assert base_name("visco") == "visco"

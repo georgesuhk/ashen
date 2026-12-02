@@ -259,9 +259,9 @@ class ShotParams:
                 raise ShotfileError(
                     "with_refluid=True requires: " + ", ".join(missing)
                 )
-            if "RE" not in self.exe:
+            if "RE" not in self.exe and "refluid" not in self.exe.lower():
                 warnings.warn(
-                    f"with_refluid=True but 'RE' not in exe ({self.exe!r})",
+                    f"with_refluid=True but neither 'RE' nor 'refluid' in exe ({self.exe!r})",
                     stacklevel=2,
                 )
 

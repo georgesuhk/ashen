@@ -1101,6 +1101,16 @@ namelist_options = {"nre_exb_compr_fix": True, "nre_par_stream_fix": True}
   message says to set `jorek_source`.
 - Diagnostic tools still come from `template/symlink/` (`diag_exe_folder`).
 
+A key may set an element of an array or a component of a derived type, as
+Fortran namelists allow: `"fbnd(2:4)": 0.0`, `"bcs(:)%dirichlet%nre": False`.
+The check uses the variable the key assigns to (`fbnd`, `bcs`), and the key
+is written to in_main / in_main_r exactly as given. For example, to drop
+JOREK's Dirichlet condition on n_RE at the grid edge:
+
+```python
+namelist_options = {"bcs(:)%dirichlet%nre": False}
+```
+
 ### Seeing what the jorek2_* tools are doing
 
 By default a tool's stdout is discarded and its stderr kept back to be quoted

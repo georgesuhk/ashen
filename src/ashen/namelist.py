@@ -107,13 +107,25 @@ def parse_value(text: str) -> Any:
 
 # --- parsing -----------------------------------------------------------------
 
-# A key is a name optionally followed by an index, e.g. `R_boundary(  1)`.
+# A key is a name optionally followed by an index, e.g. `R_boundary(  1)`,
+# and optionally by derived-type components, each with its own optional
+# index, e.g. `bcs(:)%dirichlet%nre`.
 # The value runs until the next `key =` on the same line, or end of line --
 # boundary lines carry three assignments each.
+_PART = r"[A-Za-z_]\w*(?:\s*\([^)]*\))?"
+_KEY = rf"{_PART}(?:\s*%\s*{_PART})*"
 _ASSIGNMENT = re.compile(
-    r"([A-Za-z_]\w*(?:\s*\([^)]*\))?)\s*=\s*"
-    r"(.*?)(?=(?:,\s*)?[A-Za-z_]\w*(?:\s*\([^)]*\))?\s*=|$)"
+    rf"({_KEY})\s*=\s*"
+    rf"(.*?)(?=(?:,\s*)?{_KEY}\s*=|$)"
 )
+
+
+def base_name(key: str) -> str:
+    """The variable a namelist key assigns to, without index or components:
+    ``bcs(:)%dirichlet%nre`` -> ``bcs``, ``fbnd(1)`` -> ``fbnd``. This is the
+    name a ``namelist /group/`` declaration lists."""
+    match = re.match(r"\s*([A-Za-z_]\w*)", key)
+    return match.group(1).lower() if match else normalise_key(key)
 
 
 def normalise_key(key: str) -> str:

@@ -309,9 +309,11 @@ def _validate_namelist_options(params: ShotParams, site: Site) -> None:
         )
 
     known = nml.known_parameter_names(model_source)
+    # The declaration lists variables, not the elements or components a key
+    # can assign to (fbnd(1), bcs(:)%dirichlet%nre): check the variable.
     unknown = sorted(
         name for name in params.namelist_options
-        if nml.normalise_key(name) not in known
+        if nml.base_name(name) not in known
     )
     if unknown:
         hint = "" if params.jorek_source is not None else (
