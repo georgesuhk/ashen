@@ -34,7 +34,7 @@ from ashen.diagnostics.equilibrium import AchievedQLi, achieved_q_li, li_series
 from ashen.diagnostics.four_modes import max_amplitude_series, radial_amplitude_series
 from ashen.diagnostics.profiles import read_profile_series
 from ashen.diagnostics.qprofile import find_rational_surfaces, read_qprofile
-from ashen.diagnostics.re_density import RE_FLUID_FIELDS, has_re_fluid
+from ashen.diagnostics.re_density import RE_FLUID_FIELDS, has_re_fluid, read_re_density
 from ashen.namelist import NamelistError, read_boundary_points, read_field
 from ashen.padding import PaddingError, restart_steps
 from ashen.paths import RunPaths, read_float
@@ -894,6 +894,147 @@ def re_density_figure(
     fig.suptitle("\n".join(lines), x=0.01, ha="left", fontsize=10, color=_INK)
     fig.tight_layout()
     return fig
+
+
+_TERM_TITLES = {"exb": "E×B term", "streaming": "Parallel streaming term"}
+
+
+def re_balance_figure(
+    run_dir: Path | str, step: int, *, phi: float = 0.0, flow: str = "kink",
+    toroidal_average: bool = False,
+):
+    """Where n_RE is changing at ``step``, against where each term of its
+    equation says it should (diagnostics.re_balance), compared by position.
+
+    Top left: the actual rate of change, from the restarts either side.
+    Top right and bottom left: the E x B term (from u's n > 0 part with
+    ``flow="kink"``, every n with "all") and the parallel-streaming term,
+    as written in JOREK's n_RE equation. Each map is scaled to its own peak;
+    each term's title gives its signed pattern correlation r with the
+    actual change. Bottom right: n_RE with the E x B flow over it. At
+    toroidal angle ``phi`` (degrees), or averaged over it with
+    ``toroidal_average`` (the n = 0 balance).
+    """
+    from matplotlib.tri import Triangulation
+
+    from ashen.diagnostics.re_balance import TERMS, streaming_parameters, term_balance
+
+    plt = _plt()
+    paths = _paths(run_dir)
+    if not _has_re_fluid(paths):
+        raise ValueError(
+            f"{paths.in_main.name} sets none of {', '.join(_RE_FLUID_FIELDS)}: not a run with "
+            "the RE fluid, so its restarts hold no runaway density"
+        )
+    steps = restart_steps(paths.run_dir)
+    if step not in steps:
+        raise ValueError(f"no restart for step {step}")
+    i = steps.index(step)
+    previous = steps[i - 1] if i > 0 else step
+    following = steps[i + 1] if i + 1 < len(steps) else step
+    if previous == following:
+        raise ValueError("a rate of change needs at least two restarts")
+    params = streaming_parameters(paths.log, paths.in_main)
+    b = term_balance(paths.restart(previous), paths.restart(step), paths.restart(following),
+                     params, phi=np.deg2rad(phi), toroidal_average=toroidal_average, flow=flow)
+    r = b.correlations()
+    strength = b.fit()
+    baseline = b.rigid_shift()
+
+    now = read_re_density(paths.restart(step))
+    mesh = Triangulation(now.R, now.Z, now.triangles)
+    _, psi_n = _node_psi_n(now.psi, now.zj)
+    edge = _real_psi_edge(paths)
+    where = "averaged over φ" if toroidal_average else f"at φ = {phi:g}°"
+    flow_name = "kink flow, n > 0" if flow == "kink" else "every n"
+
+    fig, axes = plt.subplots(2, 2, figsize=(12, 11.5))
+    panels = [
+        (axes[0, 0], b.dn_dt, f"Actual ∂n_RE/∂t, restarts {previous} → {following}"),
+        (axes[0, 1], b.terms["exb"],
+         f"{_TERM_TITLES['exb']} ({flow_name}):  r = {r['exb']:+.2f}"),
+        (axes[1, 0], b.terms["streaming"],
+         f"{_TERM_TITLES['streaming']}:  r = {r['streaming']:+.2f}"),
+    ]
+    for ax, field, title in panels:
+        peak = float(np.ma.max(np.ma.abs(field))) if field.count() else 0.0
+        shown = field / peak if peak > 0 else field
+        image = ax.pcolormesh(b.R, b.Z, shown, cmap="RdBu_r", vmin=-1, vmax=1, shading="auto")
+        fig.colorbar(image, ax=ax, fraction=0.046, pad=0.02,
+                     label=f"/ its peak, {peak:.2e} m$^{{-3}}$ s$^{{-1}}$")
+        _style(ax, "R [m]", "Z [m]", title)
+
+    ax = axes[1, 1]
+    dens = b.density
+    filled = ax.pcolormesh(b.R, b.Z, dens, cmap="YlOrRd", shading="auto",
+                           vmin=0.0, vmax=float(np.ma.max(dens)) if dens.count() else 1.0)
+    fig.colorbar(filled, ax=ax, fraction=0.046, pad=0.02, label=r"$n_{RE}$ [m$^{-3}$]")
+    if toroidal_average:
+        _style(ax, "R [m]", "Z [m]", "n_RE, n = 0 part")
+    else:
+        caption = _draw_exb_flow(ax, paths.restart(step), phi, flow)
+        _style(ax, "R [m]\n" + caption, "Z [m]", f"n_RE with the E×B flow ({flow_name})")
+
+    for ax in axes.flat:
+        ax.tricontour(mesh, psi_n, levels=np.linspace(0.0, 1.0, 6)[1:-1], colors=_GREY,
+                      linewidths=0.4)
+        if edge < 1.0:
+            ax.tricontour(mesh, psi_n, levels=[edge], colors=_INK, linewidths=1.0)
+        ax.set_aspect("equal")
+
+    when = "" if not np.isfinite(now.time) else f", t = {now.time * 1e3:.4g} ms"
+    shift = b.max_shift
+    lines = [
+        f"Step {step}{when}, {where}.  ∂n_RE/∂t from restarts {previous} and {following} "
+        f"(Δt = {b.dt:.3g} s); the fastest flow moves {shift * 100:.2g} cm in Δt/2"
+        + ("  ← coarse: structures move between the restarts" if shift > 0.02 else ""),
+        "Compared by position: each map is scaled to its own peak, r is the signed pattern "
+        "correlation with ∂n_RE/∂t (+1 same places, same sign; −1 same places, opposite sign; ~0 no match).",
+        f"Baseline: the n_RE profile sliding rigidly (v_R = {baseline['v_R']:.3g}, "
+        f"v_Z = {baseline['v_Z']:.3g} m/s) gives |r| = {abs(baseline['r']):.2f}. "
+        "A term's r says something only if it clearly beats this: smooth dipoles all look alike.",
+        "Strengths, by least squares ∂n/∂t ≈ a·E×B + b·streaming: "
+        f"a = {strength['exb']:.3g}, b = {strength['streaming']:.3g} (1 = acting as written), "
+        f"explaining {100 * strength['explained']:.0f}% of ∂n/∂t.",
+        "Streaming term from " + ", ".join(
+            f"{k} = {getattr(params, k):g} ({params.sources[k]})"
+            for k in ("re_adv_fact", "vpar_re_sign", "F0", "gamma_rel")
+        ) + ".  Diffusion and sources are not drawn.",
+    ]
+    fig.suptitle("\n".join(lines), x=0.01, ha="left", fontsize=9, color=_INK)
+    fig.tight_layout()
+    return fig
+
+
+def re_balance_view(run_dir: Path | str = "."):
+    """re_balance_figure with a step selector, a toroidal angle, the flow
+    to compare with, and the toroidal average."""
+    w = _widgets()
+    steps = restart_steps(Path(run_dir))
+    if len(steps) < 2:
+        return w.HTML(f"needs at least two restart files in {Path(run_dir).resolve()}")
+    if not _has_re_fluid(_paths(run_dir)):
+        return w.HTML("in_main sets no RE-fluid field (" + ", ".join(_RE_FLUID_FIELDS)
+                      + "): not a run with the RE fluid")
+    step = w.SelectionSlider(options=steps, value=steps[-1], description="step",
+                             continuous_update=False)
+    phi = w.IntSlider(value=0, min=0, max=355, step=5, description="φ [°]",
+                      continuous_update=False)
+    flow = w.Dropdown(options=[(label, key) for key, label in FLOW_CHOICES.items()],
+                      value="kink", description="E×B flow", layout=w.Layout(width="auto"))
+    average = w.Checkbox(value=False, description="average over φ (n = 0)", indent=False,
+                         layout=w.Layout(width="auto"))
+    out = _canvas(w)
+
+    def redraw(*_):
+        phi.disabled = average.value
+        _show(out, lambda: re_balance_figure(run_dir, step.value, phi=phi.value,
+                                             flow=flow.value, toroidal_average=average.value))
+
+    for control in (step, phi, flow, average):
+        control.observe(redraw, names="value")
+    redraw()
+    return w.VBox([w.HBox([step, phi, flow, average]), out])
 
 
 def four_steps(run_dir: Path | str) -> list[int]:
@@ -1902,6 +2043,16 @@ _SECTIONS = [
         "restart's at every step, so lost runaways show as a dimmer map. Good for looking, not "
         "for measuring.",
         lambda run_dir, step: re_density_view(run_dir),
+    ),
+    (
+        "Which term moves the runaway density (from the restart files)",
+        "Where n<sub>RE</sub> actually changes between restarts, against where its equation's "
+        "E&times;B and parallel-streaming terms say it should, <b>compared by position</b>: each "
+        "map on its own scale, r the signed pattern correlation. The terms as written can be many "
+        "orders stronger than the change seen, so read the shapes and r, not the amounts. A "
+        "time difference over restarts far apart blurs moving structures (the title says how far "
+        "the flow moves).",
+        lambda run_dir, step: re_balance_view(run_dir),
     ),
     (
         "Runaway and thermal current (analyse --diag re_current)",

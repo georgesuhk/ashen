@@ -4,6 +4,24 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-02: case viewer: which term moves the runaway density
+
+- New case-viewer section after "Runaway density". It shows the actual
+  ∂n_RE/∂t (neighbouring restarts) beside the n_RE equation's E×B and
+  parallel-streaming terms as written, and n_RE with the flow. Each map has
+  its own scale and each term has its signed pattern correlation r. Controls:
+  step, φ, E×B flow (kink / every n), average over φ.
+  `re_balance_figure` in a notebook.
+- Why: to see whether n_RE changes where the kink's flow or streaming
+  would move it. The comparison is by position because the terms as written
+  are 10^4 to 10^8 times stronger than the change seen on the runs checked.
+- A rigid-slide baseline (best v_R, v_Z) is reported beside the terms. On
+  qa3.3_g3.2 in the linear phase, a slide matches as well as the streaming
+  term (|r| 0.95 vs 0.97), so that match says nothing specific.
+- `diagnostics.re_balance`. Tests build restarts whose change is exactly
+  the E×B term (r > 0.97, strength 1 ± 0.05) or a rigid slide (recovered
+  velocity within 2 %).
+
 ## 2026-12-02: case viewer: E×B flow over the runaway density map
 
 - The "Runaway density" section has a new **E×B flow** menu (off / n > 0
