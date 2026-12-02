@@ -32,6 +32,7 @@ flagged, not silently resolved. KNOWN_ISSUES.md #7.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 import numpy as np
@@ -45,6 +46,10 @@ __all__ = [
     "connection_lengths_for_step",
     "connection_length_matrix",
     "smooth_ignoring_inf",
+    "AxisRecoveryError",
+    "recover_axis",
+    "ThetaConnectionLengths",
+    "theta_connection_lengths",
 ]
 
 
@@ -175,3 +180,107 @@ def smooth_ignoring_inf(Z: np.ndarray, window: int = 3) -> np.ndarray:
         smoothed = total / count
     smoothed[~valid] = np.inf
     return smoothed
+
+
+# --- per-line connection length against starting poloidal angle -------------------
+
+
+class AxisRecoveryError(RuntimeError):
+    """The cached punctures do not pin down the magnetic axis."""
+
+
+#: The recovered axis must reproduce every cached puncture's theta to within
+#: this (radians). The thetas are stored as float32, so a correct fit agrees
+#: to ~1e-6; anything worse than 1e-3 means the punctures were not all
+#: measured about one point and the fit should not be trusted.
+_AXIS_THETA_TOL = 1e-3
+
+
+def recover_axis(records: Mapping[LineKey, LineRecord]) -> tuple[float, float]:
+    """The magnetic axis ``(R, Z)`` that this step's punctures were measured
+    about.
+
+    jorek2_poincare stores each puncture's theta as
+    ``atan2(Z - ES%Z_axis, R - ES%R_axis)`` (jorek2_poincare.f90:428) about the
+    restart's own axis. The axis moves during a nonlinear run and is not
+    logged per step (the log's ``R_axis`` is the equilibrium's), so it is
+    recovered from the cache itself: every puncture puts the axis on the line
+    through ``(R, Z)`` at angle ``theta``, i.e.
+    ``R_a sin(theta) - Z_a cos(theta) = R sin(theta) - Z cos(theta)``. That is
+    linear in ``(R_a, Z_a)``, so least squares over all punctures finds it
+    exactly. The fit is then checked by recomputing every theta from it.
+    """
+    R = np.concatenate([np.asarray(r.R, dtype=np.float64) for r in records.values()] or [np.empty(0)])
+    Z = np.concatenate([np.asarray(r.Z, dtype=np.float64) for r in records.values()] or [np.empty(0)])
+    th = np.concatenate([np.asarray(r.theta, dtype=np.float64) for r in records.values()] or [np.empty(0)])
+    ok = np.isfinite(R) & np.isfinite(Z) & np.isfinite(th)
+    R, Z, th = R[ok], Z[ok], th[ok]
+    if R.size < 2:
+        raise AxisRecoveryError("fewer than two cached punctures to locate the axis from")
+
+    s, c = np.sin(th), np.cos(th)
+    A = np.column_stack([s, -c])
+    if np.linalg.matrix_rank(A) < 2:
+        raise AxisRecoveryError(
+            "every cached puncture sits at the same poloidal angle, so the axis is undetermined"
+        )
+    (R_a, Z_a), *_ = np.linalg.lstsq(A, R * s - Z * c, rcond=None)
+
+    # Discard punctures too close to the fitted axis for their angle to mean
+    # anything, then check the rest agree.
+    far = np.hypot(R - R_a, Z - Z_a) > 1e-6
+    err = np.angle(np.exp(1j * (np.arctan2(Z[far] - Z_a, R[far] - R_a) - th[far])))
+    worst = float(np.max(np.abs(err))) if err.size else math.inf
+    if worst > _AXIS_THETA_TOL:
+        raise AxisRecoveryError(
+            f"no single axis reproduces the cached thetas (worst mismatch {worst:.3g} rad)"
+        )
+    return float(R_a), float(Z_a)
+
+
+@dataclass(frozen=True)
+class ThetaConnectionLengths:
+    """Per-line connection lengths of one step, against where each line
+    started. ``theta[i]``/``length[i]`` are 1-D, one entry per angular sample
+    on surface ``psi_n_targets[i]``, sorted by theta; empty where that surface
+    has no cached lines."""
+
+    axis: tuple[float, float]
+    theta: list[np.ndarray]
+    length: list[np.ndarray]
+
+
+def theta_connection_lengths(
+    records: Mapping[LineKey, LineRecord],
+    psi_n_targets: Sequence[float],
+    *,
+    real_psi_edge: float,
+    R0: float,
+) -> ThetaConnectionLengths:
+    """The quantity the LC map's harmonic mean averages over, kept apart:
+    each line's own :func:`line_connection_length`, placed at the poloidal
+    angle of its starting point (same ``atan2`` convention about the same
+    axis as the cache's stored theta -- see :func:`recover_axis`).
+
+    Lines whose start point is unknown (recovered from a legacy ``.npz``)
+    have no angle and are left out.
+    """
+    R_a, Z_a = recover_axis(records)
+    grouped = {
+        LineKey(psi_n=psi_n, R=0.0, Z=0.0, phi=0.0).quantised().psi_n: group
+        for psi_n, group in group_by_psi_n(records).items()
+    }
+    thetas: list[np.ndarray] = []
+    lengths: list[np.ndarray] = []
+    for target in psi_n_targets:
+        target_q = LineKey(psi_n=target, R=0.0, Z=0.0, phi=0.0).quantised().psi_n
+        group = [
+            r for r in grouped.get(target_q, [])
+            if not (math.isnan(r.key.R) or math.isnan(r.key.Z))
+        ]
+        th = np.array([math.atan2(r.key.Z - Z_a, r.key.R - R_a) for r in group])
+        L = np.array([line_connection_length(r, R0, real_psi_edge=real_psi_edge) for r in group])
+        order = np.argsort(th)
+        thetas.append(th[order])
+        lengths.append(L[order])
+    return ThetaConnectionLengths(axis=(R_a, Z_a), theta=thetas, length=lengths)
