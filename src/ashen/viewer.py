@@ -1374,12 +1374,15 @@ def re_current_steps(run_dir: Path | str, coords_var: str = "Psi_N") -> list[int
 
 def re_current_figure(
     run_dir: Path | str, step: int | None = None, *, show=None, coords_var: str = "Psi_N",
+    region: str = "domain",
 ):
     """Total, runaway and thermal current against time, and their densities
     against ``coords_var`` (psi_N or R) on the outer midplane at ``step``
     (default: the last one gathered). ``show``: which of "total", "re",
-    "thermal" to draw (default: all three). See diagnostics.re_current for
-    what the split means."""
+    "thermal" to draw (default: all three). ``region``: the totals over the
+    whole grid ("domain", JOREK's Ip_tot/Ipre_tot) or inside the real
+    plasma edge only ("plasma", re_current.plasma_share). See
+    diagnostics.re_current for what the split means."""
     from matplotlib.figure import Figure
 
     from ashen.diagnostics import re_current as rc
@@ -1389,9 +1392,17 @@ def re_current_figure(
     paths = _paths(run_dir)
     steps = re_current_steps(run_dir, coords_var)
     fig = Figure(figsize=(14, 4.6), layout="constrained")
-    totals = rc.current_totals(paths, steps, rc.vpar_re_sign(paths))
+    edge = _real_psi_edge(paths)
+    try:
+        f0 = _f0(Path(run_dir))
+    except Exception:
+        f0 = None                        # then F0/(|B| R) is taken as 1 in the RE share
+    totals = rc.current_totals(paths, steps, rc.vpar_re_sign(paths), region=region,
+                               real_psi_edge=edge, F0=f0)
+    title = ("Current through the poloidal plane" if region == "domain"
+             else f"Current inside the plasma edge (ψ_N ≤ {edge:.3g})")
     build(fig, totals, rc.current_density_series(paths, steps, coords_var), step=step,
-          real_psi_edge=_real_psi_edge(paths), show=SPECIES if show is None else show)
+          real_psi_edge=edge, show=SPECIES if show is None else show, totals_title=title)
     if np.isfinite(totals.total).any():   # the left panel drew the totals
         by_time = bool(np.isfinite(totals.time).all()) and len(totals.steps) > 0
         _step_time_axis(fig.axes[0], run_dir, "time" if by_time else "step")
@@ -2438,12 +2449,17 @@ def re_current_view(run_dir: Path | str = "."):
                              layout=w.Layout(width="auto"))
             box.species = name
             boxes.append(box)
+        region = w.ToggleButtons(
+            options=[("whole domain", "domain"), ("inside plasma", "plasma")], value="domain",
+            style={"button_width": "100px"},
+            tooltips=["JOREK's Ip_tot / Ipre_tot: the whole grid, vacuum region included",
+                      "only the current inside the real plasma edge (real_psi_edge)"])
         out, ratio = _canvas(w), _canvas(w)
 
         def redraw(*_):
             show = [box.species for box in boxes if box.value]
             _show(out, lambda: re_current_figure(run_dir, step.value, show=show,
-                                                 coords_var=coords.value))
+                                                 coords_var=coords.value, region=region.value))
 
         def on_coords(_):
             chosen = available[coords.value]
@@ -2462,12 +2478,12 @@ def re_current_view(run_dir: Path | str = "."):
             redraw()
             _show(ratio, lambda: re_current_ratio_figure(run_dir, coords_var=coords.value))
 
-        for control in (step, *boxes):
+        for control in (step, region, *boxes):
             control.observe(redraw, names="value")
         coords.observe(on_coords, names="value")
         redraw()
         _show(ratio, lambda: re_current_ratio_figure(run_dir, coords_var=coords.value))
-        return w.VBox([w.HBox([coords, step, *boxes]), out, ratio])
+        return w.VBox([w.HBox([coords, region, step, *boxes]), out, ratio])
 
     return _gathering(
         w, "Run analyse --diag re_current", lambda: run_analyse(run_dir, ["re_current"]), build

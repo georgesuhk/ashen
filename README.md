@@ -350,6 +350,21 @@ next to the step slider choose which of the three curves both panels draw.
 
 - **Left panel: totals against time.** `Ip_tot` and the runaway current
   from the zeroD files, and their difference.
+  The case viewer's **whole domain** / **inside plasma** toggle chooses the
+  region. "Whole domain" is JOREK's `Ip_tot` / `Ipre_tot`, over the entire
+  grid including an extended boundary's vacuum region. "Inside plasma" keeps
+  only the current inside the real plasma edge (psi_N ≤ `real_psi_edge`).
+  zeroD's own `Ip_in` / `Ipre_in` cannot do this: JOREK counts "in" as
+  psi_N ≤ 1 against `psi_bnd`, which with an extended boundary is the grid
+  edge, so "in" is nearly everything.
+
+  Each JOREK total is instead multiplied by the share of its own integrand
+  that lies inside the edge. The share is integrated over that step's
+  restart (n = 0 parts; triangles the edge cuts count their area inside).
+  The amount still comes from JOREK, and the restart only splits it. The
+  restart integral matches JOREK's whole-domain totals to 0.2–0.5 %, and
+  that error largely cancels in the share. A step without its restart is
+  left blank. `re_current_figure(..., region="plasma")` in a notebook.
 - **Right panel: per radial position.** Total, runaway and thermal
   toroidal current density against psi_N along the outer midplane
   (JOREK-grid psi_N; the dashed line is the plasma edge of an extended
@@ -1337,6 +1352,32 @@ python ~/ashen/bin/plot --case "qa2.1_g2.3/eta1e-3_RE" --diag lc_theta --step 42
   leaves them out. This shows where the runaways sit relative to the
   stochastic region (for example, held in intact islands). It mixes
   displacement with transport, so it does not show whether they moved.
+
+### Field lines reaching the edge of the grid (`edge_connection`, `edge_theta`)
+
+Streaming can only carry runaways out of the domain along field lines that
+actually reach its edge. jorek2_poincare stops a line the moment it leaves
+the grid, and the Poincare cache records that (`terminated`) with the turns
+made before it. These two diags read those records; there is nothing new to
+trace.
+
+- `plot --diag edge_connection` writes `poinc_dir/LCedge_<first>_<last>.png`
+  against time and psi_n. Top panel: the share of each surface's lines that
+  reach the grid edge. Bottom panel: the harmonic-mean length along them to
+  the edge, black where none do.
+- `plot --diag edge_theta --step N` writes `poinc_dir/LCedgetheta_<N>.png`:
+  each line's length to the edge at the psi_n and angle it started from,
+  with n_RE contours as in `lc_theta` (`--no-nre-contours`).
+
+Length is turns × 2πR0, the same per-turn length as the connection length.
+It is not the connection length: that counts turns inside the real plasma
+edge, and a line can leave the plasma and stay in the vacuum region. A line
+that never reaches the edge only did not within the turns traced (the title
+gives the number); raise `n_turns` to look further. In an RE-fluid run the
+title also says how long streaming at re_adv_fact·c takes over the median
+length. Steps cached only as legacy `.npz` are skipped: those never
+recorded whether a line left the grid. `--psi-range`, `lc_psi_n_in` and
+`--linear` apply as for `connection_length`.
 
 ### Connection length and n_RE transport over time (`lc_nre`)
 
