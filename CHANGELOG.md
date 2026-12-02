@@ -4,6 +4,18 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-02: namelist_options can set array elements and derived-type components
+
+- `namelist_options = {"bcs(:)%dirichlet%nre": False}` (or `"fbnd(2:4)": 0.0`)
+  is accepted. It is checked against the variable it assigns to (`bcs`,
+  `fbnd`) in `namelist /in1/`, and written to in_main / in_main_r as given.
+  Before, the whole key was compared with the declared names and refused.
+- Fix: ashen's namelist reader read `bcs(:)%dirichlet%nre = .f.` as a key
+  `nre`. It now keeps the whole key, so the viewer and checks that read
+  in_main see it correctly.
+- Fix: the "with_refluid=True but 'RE' not in exe" warning no longer fires
+  for an exe that says `refluid` (e.g. the nina fork's builds).
+
 ## 2026-12-02: case viewer: RE current inside the plasma only
 
 - The "Runaway and thermal current" section has a **whole domain** /

@@ -272,6 +272,23 @@ Dre_par = 1e-6
         load_shotfile(write_shotfile(tmp_path, body))
 
 
+def test_with_refluid_and_refluid_in_exe_name_does_not_warn(tmp_path):
+    """A fork's exe that spells it out ('..._m600_refluid_...') is an RE build."""
+    body = MINIMAL + """
+with_refluid = True
+exe = "jorek_model600_jorek_nina_fork_m600_refluid_ntor11_nplane_22_withRho_noVpar"
+re_initialize = 2
+initial_re_current_fraction = 1
+vpar_re_sign = -1
+re_adv_fact = 1.0
+Dre_num = 1e-2
+Dre_par = 0
+"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        load_shotfile(write_shotfile(tmp_path, body))
+
+
 # --- missing required fields ------------------------------------------------------
 
 
