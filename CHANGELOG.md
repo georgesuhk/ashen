@@ -4,6 +4,39 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-02: case viewer: RE current inside the plasma only
+
+- The "Runaway and thermal current" section has a **whole domain** /
+  **inside plasma** toggle for the totals. "Inside plasma" keeps only the
+  current inside the real plasma edge (psi_N ≤ real_psi_edge), not the
+  extended region's vacuum.
+- zeroD's `Ip_in`/`Ipre_in` are no use for this with an extended boundary:
+  JOREK's "in" is psi_N ≤ 1 against psi_bnd, the grid edge, so they equal
+  the totals (qa3.3_g3.2: Ip_in = Ip_tot to the amp).
+- Each JOREK total is multiplied by the share of its integrand inside the
+  edge (`re_current.plasma_share`, from the step's restart; edge triangles
+  are clipped). The restart integral matches JOREK's totals to 0.2–0.5 % over
+  the whole domain. Tests check the share against an analytic integral.
+- `re_current_figure(..., region="plasma")`; `current_totals(...,
+  region="plasma", real_psi_edge=..., F0=...)`.
+
+## 2026-12-02: `plot --diag edge_connection` / `edge_theta`: field lines reaching the grid edge
+
+- New plot diags. `edge_connection` (`LCedge_<first>_<last>.png`): per
+  surface and time, the share of field lines that reach the edge of the
+  computational grid and the harmonic-mean length along them to it.
+  `edge_theta` (`LCedgetheta_<step>.png`): each line's length to the edge
+  against where it started, with n_RE contours.
+- Why: streaming can only carry runaways out along lines that reach the
+  domain edge, where n_RE is held near zero. The Poincare cache already
+  records which lines jorek2_poincare stopped for leaving the grid, so
+  nothing new is traced. Legacy `.npz` steps are skipped (they never
+  recorded it).
+- On qa3.3_g3.2/eta1e-3_adv0.1, lines from psi_n ≥ 0.55 reach the edge from
+  ~26 µs (50-100 % of them above 0.75), with a median length of ~2.4 km.
+- Fix: `lc_theta` no longer stops at an unreadable restart when drawing
+  n_RE contours; it skips the contours and says so.
+
 ## 2026-12-02: case viewer: which term moves the runaway density
 
 - New case-viewer section after "Runaway density". It shows the actual

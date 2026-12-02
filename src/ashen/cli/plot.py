@@ -24,6 +24,7 @@ never-implemented max_fieldline_pos): see KNOWN_ISSUES.md #4.
 from __future__ import annotations
 
 import argparse
+import math
 import dataclasses
 import json
 import posixpath
@@ -56,6 +57,8 @@ from ashen.diagnostics.cached_steps import CACHED_STEP_DIAGS, cached_steps
 from ashen.diagnostics.connection_length import (
     AxisRecoveryError,
     connection_length_matrix,
+    edge_connection,
+    line_edge_length,
     theta_connection_lengths,
 )
 from ashen.diagnostics.four_modes import (
@@ -113,6 +116,7 @@ from ashen.padding import restart_steps as _restart_steps
 from ashen.plotting.connection_length import (
     _row_edges,
     plot_connection_length_map,
+    plot_edge_connection_map,
     plot_lc_nre,
     plot_theta_connection_length_map,
 )
@@ -158,7 +162,8 @@ from ashen.particle_programs import DIAG_FILES, SETTINGS_FILE, find_diag_file
 from ashen.ptracing import LOG_FILE, other_traces, ptrace_dir, ptrace_label, traced_start
 
 DIAG_CHOICES = (
-    "poincare", "connection_length", "lc_theta", "lc_nre", "four", "profiles", "theta_hist", "wetted_fraction",
+    "poincare", "connection_length", "lc_theta", "lc_nre", "edge_connection", "edge_theta",
+    "four", "profiles", "theta_hist", "wetted_fraction",
     "scan_map", "particles", "particle_exits", "particle_wetted", "particle_loss",
     "re_current",
 )
@@ -186,6 +191,8 @@ ANALYSE_FOR_DIAG = {
     "connection_length": "poincare",
     "lc_theta": "poincare",
     "lc_nre": "poincare",
+    "edge_connection": "poincare",
+    "edge_theta": "poincare",
     "theta_hist": "poincare",
     "wetted_fraction": "poincare",
     "four": "four",
@@ -390,7 +397,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--linear", action="store_true",
-        help="connection_length, lc_theta, lc_nre: linear colour scale instead of the default log",
+        help="connection_length, lc_theta, lc_nre, edge_connection, edge_theta: linear colour "
+        "scale instead of the default log",
     )
     parser.add_argument(
         "--smooth", action="store_true",
@@ -398,12 +406,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--psi-range", type=float, nargs=2, metavar=("MIN", "MAX"), default=None,
-        help="connection_length, lc_theta, lc_nre: restrict the plotted psi_n axis to [MIN, MAX] "
+        help="connection_length, lc_theta, lc_nre, edge_connection, edge_theta: restrict the "
+        "plotted psi_n axis to [MIN, MAX] "
         "(applied on top of the case's lc_psi_n_in, or psi_n_in if unset)",
     )
     parser.add_argument(
         "--no-nre-contours", action="store_true",
-        help="lc_theta: leave out the n_RE contours drawn over the map in a run "
+        help="lc_theta, edge_theta: leave out the n_RE contours drawn over the map in a run "
         "with the RE fluid",
     )
     parser.add_argument(
@@ -767,7 +776,7 @@ def _lc_theta_nre(paths: RunPaths, step: int, records, axis, real_psi_edge: floa
     try:
         d = read_re_density(restart)
         return theta_psi_field(d, axis, phi, real_psi_edge=real_psi_edge), phi
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print(f"  step {step}: no n_RE contours -- {exc}")
         return None, 0.0
 
@@ -780,6 +789,148 @@ def _restart_true_time(path: Path) -> float:
         if "t_now" in f and "sqrt_mu0_rho0" in f:
             return float(f["t_now"][0]) * float(f["sqrt_mu0_rho0"][0])
     return float("nan")
+
+
+def _true_times(case: Case, paths: RunPaths, steps: list[int], *, n_workers: int = 1):
+    """Each step's time in seconds: from the zeroD cache, else from the
+    restarts' own t_now (the same time). None unless every step has one."""
+    times = _read_true_times(case, paths, steps, n_workers=n_workers)
+    if times is not None:
+        return times
+    try:
+        times = [_restart_true_time(paths.restart(s)) for s in steps]
+    except OSError:
+        return None
+    return times if np.isfinite(times).all() else None
+
+
+def _streaming_transit(paths: RunPaths, lengths: np.ndarray) -> str | None:
+    """A title line: how long runaways streaming at Vlight_adv take over
+    the median of ``lengths`` (finite ones). None if there are none or the
+    run's streaming parameters cannot be read."""
+    from ashen.diagnostics.re_balance import streaming_parameters
+
+    finite = lengths[np.isfinite(lengths)]
+    if not finite.size or not has_re_fluid(paths.in_main):
+        return None
+    try:
+        p = streaming_parameters(paths.log, paths.in_main)
+    except ValueError:
+        return None
+    speed = abs(p.re_adv_fact * p.vpar_re_sign) * 299792458.0 * math.sqrt(1 - 1 / p.gamma_rel**2)
+    if speed <= 0:
+        return None
+    L = float(np.median(finite))
+    return (f"streaming at {speed:.2g} m/s: median length {L:.3g} m "
+            f"in {L / speed * 1e6:.3g} µs")
+
+
+def _edge_targets(case: Case, paths: RunPaths, psi_range):
+    """(psi_n_in, the scaled targets, R0), or None (reported)."""
+    real_psi_edge = read_float(paths.real_psi_edge)
+    try:
+        R0 = r_axis(paths.log)
+    except LogfileError as exc:
+        print(f"  error: {exc}")
+        return None
+    psi_n_in = _lc_psi_n_in(case, psi_range)
+    if psi_n_in is None:
+        return None
+    return psi_n_in, [p * real_psi_edge for p in psi_n_in], R0, real_psi_edge
+
+
+def _plot_edge_connection(
+    case: Case,
+    paths: RunPaths,
+    steps: list[int],
+    *,
+    log: bool,
+    dpi: int | None,
+    psi_range: tuple[float, float] | None = None,
+    n_workers: int = 1,
+) -> None:
+    """The LCedge figure: per surface and time, the share of field lines
+    that reach the edge of the grid and the length along them to it -- the
+    paths by which streaming could carry runaways out of the domain."""
+    from ashen.diagnostics.poincare_cache import read_cache_summary
+
+    resolved = _edge_targets(case, paths, psi_range)
+    if resolved is None:
+        return
+    psi_n_in, targets, R0, _ = resolved
+    summaries, kept = {}, []
+    for step in sorted(steps):
+        found = read_cache_summary(paths.poincare_cache(step))
+        if not found:
+            print(f"  edge_connection: step {step} skipped, no Poincare cache in the new format "
+                  "(a legacy .npz cache does not record whether a line left the grid)")
+            continue
+        summaries[step] = found
+        kept.append(step)
+    if not kept:
+        return
+    times = _true_times(case, paths, kept, n_workers=n_workers)
+    if times is None:
+        print("  edge_connection: skipped, no zeroD cache or restart time for every step")
+        return
+    edge = edge_connection(summaries, kept, targets, R0=R0)
+    out = plot_edge_connection_map(
+        edge.fraction, edge.length, np.asarray(times), psi_n_in,
+        paths.figures_dir / f"LCedge_{kept[0]}_{kept[-1]}.png",
+        max_turns=edge.max_turns, transit=_streaming_transit(paths, edge.length[-1]),
+        log=log, **_dpi_kwargs(dpi),
+    )
+    print(f"  {out}")
+
+
+def _plot_edge_theta(
+    case: Case,
+    paths: RunPaths,
+    steps: list[int],
+    *,
+    log: bool,
+    dpi: int | None,
+    psi_range: tuple[float, float] | None = None,
+    n_workers: int = 1,
+    nre_contours: bool = True,
+) -> None:
+    """One LCedgetheta figure per step: each field line's length to the
+    edge of the grid against the psi_n and poloidal angle it started at,
+    with n_RE contoured over it in a run with the RE fluid."""
+    resolved = _edge_targets(case, paths, psi_range)
+    if resolved is None:
+        return
+    psi_n_in, targets, R0, real_psi_edge = resolved
+    times = _true_times(case, paths, steps, n_workers=n_workers)
+    with_nre = nre_contours and has_re_fluid(paths.in_main)
+    for i, step in enumerate(steps):
+        if not paths.poincare_cache(step).is_file():
+            print(f"  edge_theta: step {step} skipped, no Poincare cache in the new format")
+            continue
+        records = read_step(paths, step)
+        try:
+            data = theta_connection_lengths(
+                records, targets, real_psi_edge=real_psi_edge, R0=R0,
+                length=lambda r: line_edge_length(r, R0),
+            )
+        except AxisRecoveryError as exc:
+            print(f"  step {step}: skipped, cannot place start points in theta -- {exc}")
+            continue
+        nre, phi = (_lc_theta_nre(paths, step, records, data.axis, real_psi_edge)
+                    if with_nre else (None, 0.0))
+        turns = max(r.n_turns for r in records.values())
+        finite = np.concatenate([L for L in data.length if L.size] or [np.empty(0)])
+        note = f"length along each line to the grid edge; black: not within {turns} turns"
+        transit = _streaming_transit(paths, finite)
+        if transit:
+            note += "\n" + transit
+        out = plot_theta_connection_length_map(
+            data, psi_n_in, step, paths.figures_dir,
+            true_time=None if times is None else times[i],
+            nre=nre, nre_phi=phi, log=log, prefix="LCedgetheta",
+            label="Length to the grid edge [m]", note=note, **_dpi_kwargs(dpi),
+        )
+        print(f"  {out}" if out else f"  step {step}: no cached line of the requested psi_n_in")
 
 
 def _plot_lc_nre(
@@ -847,16 +998,10 @@ def _plot_lc_nre(
         print("  lc_nre: skipped, a restart does not record its time (t_now)")
         return
 
-    lc_times = _read_true_times(case, paths, steps, n_workers=n_workers)
+    lc_times = _true_times(case, paths, steps, n_workers=n_workers)
     if lc_times is None:
-        # No zeroD cache: the restarts carry the same time.
-        try:
-            lc_times = [_restart_true_time(paths.restart(s)) for s in steps]
-        except OSError:
-            lc_times = [float("nan")]
-        if not np.isfinite(lc_times).all():
-            print("  lc_nre: skipped, no zeroD cache or restart time for every LC step")
-            return
+        print("  lc_nre: skipped, no zeroD cache or restart time for every LC step")
+        return
 
     values = np.array([p.values for p in profiles])
     ref = values[0]
@@ -2833,6 +2978,17 @@ def _run_case(
     if "lc_theta" in diags:
         _plot_lc_theta(
             case, paths, step_lists["lc_theta"],
+            log=log, dpi=dpi, psi_range=psi_range, n_workers=n_workers,
+            nre_contours=nre_contours,
+        )
+    if "edge_connection" in diags:
+        _plot_edge_connection(
+            case, paths, step_lists["edge_connection"],
+            log=log, dpi=dpi, psi_range=psi_range, n_workers=n_workers,
+        )
+    if "edge_theta" in diags:
+        _plot_edge_theta(
+            case, paths, step_lists["edge_theta"],
             log=log, dpi=dpi, psi_range=psi_range, n_workers=n_workers,
             nre_contours=nre_contours,
         )

@@ -50,6 +50,9 @@ __all__ = [
     "recover_axis",
     "ThetaConnectionLengths",
     "theta_connection_lengths",
+    "line_edge_length",
+    "EdgeConnection",
+    "edge_connection",
 ]
 
 
@@ -256,6 +259,7 @@ def theta_connection_lengths(
     *,
     real_psi_edge: float,
     R0: float,
+    length=None,
 ) -> ThetaConnectionLengths:
     """The quantity the LC map's harmonic mean averages over, kept apart:
     each line's own :func:`line_connection_length`, placed at the poloidal
@@ -264,7 +268,12 @@ def theta_connection_lengths(
 
     Lines whose start point is unknown (recovered from a legacy ``.npz``)
     have no angle and are left out.
+
+    ``length``: a different per-line length, ``length(record) -> metres``
+    (e.g. :func:`line_edge_length`), in place of the connection length.
     """
+    if length is None:
+        length = lambda r: line_connection_length(r, R0, real_psi_edge=real_psi_edge)  # noqa: E731
     R_a, Z_a = recover_axis(records)
     grouped = {
         LineKey(psi_n=psi_n, R=0.0, Z=0.0, phi=0.0).quantised().psi_n: group
@@ -279,8 +288,77 @@ def theta_connection_lengths(
             if not (math.isnan(r.key.R) or math.isnan(r.key.Z))
         ]
         th = np.array([math.atan2(r.key.Z - Z_a, r.key.R - R_a) for r in group])
-        L = np.array([line_connection_length(r, R0, real_psi_edge=real_psi_edge) for r in group])
+        L = np.array([length(r) for r in group])
         order = np.argsort(th)
         thetas.append(th[order])
         lengths.append(L[order])
     return ThetaConnectionLengths(axis=(R_a, Z_a), theta=thetas, length=lengths)
+
+
+# --- reaching the edge of the computational domain --------------------------------
+
+
+def line_edge_length(record, R0: float) -> float:
+    """Length along a field line from its start to the edge of the grid,
+    metres: the turns it made before jorek2_poincare stopped it for leaving
+    the mesh (``exit L_IT`` when the next element is 0,
+    jorek2_poincare.f90:307,329; ``terminated`` in the cache), times
+    2 pi R0 -- the same length per turn as :func:`line_connection_length`.
+    ``inf`` for a line that was still inside the grid after every turn
+    traced: it did not reach the edge *within those turns*.
+
+    Works on a LineRecord or a LineSummary (only ``terminated`` and
+    ``n_points`` are read). Not the connection length: that counts turns
+    inside the real plasma edge (psi_n < 1 in the psi_n_in convention), and
+    a line can leave the plasma and stay in the vacuum region of the grid.
+    """
+    if not record.terminated:
+        return math.inf
+    return record.n_points * 2.0 * math.pi * R0
+
+
+@dataclass(frozen=True)
+class EdgeConnection:
+    """Per (step, requested surface): which share of the lines started
+    there reach the edge of the grid, and how far along them it is."""
+
+    #: (n_steps, n_psi): lines that left the grid / lines traced; nan where
+    #: nothing is cached
+    fraction: np.ndarray
+    #: (n_steps, n_psi): harmonic mean of :func:`line_edge_length` over all
+    #: the surface's lines (inf if none left; nan where nothing is cached)
+    length: np.ndarray
+    #: the most turns any line was traced, over everything: lines not
+    #: reaching the edge did not within this many
+    max_turns: int
+
+
+def edge_connection(
+    summaries_by_step: Mapping[int, Mapping[LineKey, object]],
+    steps: Sequence[int],
+    psi_n_targets: Sequence[float],
+    *,
+    R0: float,
+) -> EdgeConnection:
+    """:class:`EdgeConnection` for each step's cache summary
+    (poincare_cache.read_cache_summary, or full records). ``psi_n_targets``
+    are the scaled values lines were traced at, as for
+    :func:`connection_lengths_for_step`."""
+    fraction = np.full((len(steps), len(psi_n_targets)), np.nan)
+    length = np.full_like(fraction, np.nan)
+    max_turns = 0
+    for row, step in enumerate(steps):
+        lines = summaries_by_step.get(step, {})
+        grouped: dict[float, list] = {}
+        for key, line in lines.items():
+            grouped.setdefault(LineKey(psi_n=key.psi_n, R=0.0, Z=0.0, phi=0.0).quantised().psi_n,
+                               []).append(line)
+            max_turns = max(max_turns, int(line.n_turns))
+        for col, target in enumerate(psi_n_targets):
+            group = grouped.get(LineKey(psi_n=target, R=0.0, Z=0.0, phi=0.0).quantised().psi_n)
+            if not group:
+                continue
+            fraction[row, col] = sum(1 for g in group if g.terminated) / len(group)
+            inverse = sum(1.0 / L for L in (line_edge_length(g, R0) for g in group) if L > 0)
+            length[row, col] = len(group) / inverse if inverse > 0 else math.inf
+    return EdgeConnection(fraction=fraction, length=length, max_turns=max_turns)

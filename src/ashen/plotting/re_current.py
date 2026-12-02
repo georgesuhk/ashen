@@ -49,6 +49,7 @@ def _zero_line(ax, show) -> None:
 
 def draw_current_totals(
     ax, totals: CurrentTotals, *, mark_step: int | None = None, show=SPECIES,
+    title: str = "Current through the poloidal plane",
 ) -> None:
     """Total, RE and thermal current against time (ms), or against step
     when any step lacks its time. ``show``: which of SPECIES to draw."""
@@ -62,7 +63,7 @@ def draw_current_totals(
     _zero_line(ax, show)
     ax.set_xlabel("t [ms]" if by_time else "Time step")
     ax.set_ylabel("toroidal current [kA]")
-    ax.set_title("Current through the poloidal plane", loc="left", fontsize=11, fontweight="bold")
+    ax.set_title(title, loc="left", fontsize=11, fontweight="bold")
     ax.grid(True, linestyle=":", alpha=0.4)
     if ax.get_legend_handles_labels()[0]:
         ax.legend(frameon=False, fontsize=8)
@@ -98,14 +99,16 @@ def re_current_figure(
     step: int | None = None,
     real_psi_edge: float = 1.0,
     show=SPECIES,
+    totals_title: str = "Current through the poloidal plane",
 ):
     """Both panels on ``fig``. ``step`` picks the density profile; default:
-    the last step that has one. ``show``: which of SPECIES both panels draw."""
+    the last step that has one. ``show``: which of SPECIES both panels draw.
+    ``totals_title``: the left panel's title (say which region it covers)."""
     ax_t, ax_j = fig.subplots(1, 2)
     if step is None and densities:
         step = max(densities)
     if np.isfinite(totals.total).any():
-        draw_current_totals(ax_t, totals, mark_step=step, show=show)
+        draw_current_totals(ax_t, totals, mark_step=step, show=show, title=totals_title)
         if not np.isfinite(totals.re).any():
             ax_t.text(0.5, 0.04, "runaway share not shown: vpar_re_sign not found in in_main,\n"
                       "or the zeroD files have no Ipre_tot", ha="center", va="bottom",

@@ -26,6 +26,17 @@ convention is therefore ``-sign(vpar_re_sign) * Ipre_tot`` (total_re_current).
 
 A midplane profile is a cut, not a flux-surface average, and gives no
 current enclosed by a surface: that needs the poloidal plane, not a line.
+
+Inside the plasma only (``region="plasma"``): zeroD's own ``Ip_in`` and
+``Ipre_in`` will not do for an extended domain. JOREK's "in" is psi_N <= 1
+normalised to ES%psi_bnd (mod_integrals3D.f90, get_psi_n), and there psi_bnd
+is the grid's boundary, not the real plasma edge, so "in" is nearly the
+whole domain. Instead each total is multiplied by the share of its own
+integrand that lies inside the real plasma edge (n = 0 psi_N <=
+real_psi_edge), integrated over the restart's poloidal plane
+(:func:`plasma_share`). JOREK's exact totals carry the amount; the
+restart-based integral only splits it, so its quadrature error (0.2-0.5 %
+on the whole domain, qa3.3_g3.2) largely cancels.
 """
 
 from __future__ import annotations
@@ -43,8 +54,9 @@ from ashen.postproc import read_zeroD
 
 __all__ = [
     "COORDS", "COORDS_VAR", "TOR_MODE", "VARIABLES",
-    "CurrentDensity", "CurrentTotals", "RatioMap",
+    "CurrentDensity", "CurrentTotals", "PlasmaShare", "RatioMap", "REGIONS",
     "current_density_series", "current_ratio_map", "current_totals", "gather_re_current",
+    "plasma_share",
     "total_re_current", "vpar_re_sign",
 ]
 
@@ -55,6 +67,9 @@ VARIABLES = ("currdens", "recurrdens")
 COORDS = ("Psi_N", "R")
 COORDS_VAR = "Psi_N"
 TOR_MODE = "midplane outer"
+#: Where current_totals integrates: the whole grid (JOREK's Ip_tot/Ipre_tot),
+#: or inside the real plasma edge only.
+REGIONS = ("domain", "plasma")
 
 
 @dataclass(frozen=True)
@@ -191,12 +206,84 @@ def total_re_current(ipre_tot: float, sign: float) -> float:
     return -float(np.sign(sign)) * float(ipre_tot)
 
 
-def current_totals(paths: RunPaths, steps: list[int], sign: float | None) -> CurrentTotals:
+@dataclass(frozen=True)
+class PlasmaShare:
+    """The share of each current's JOREK integrand that lies inside the real
+    plasma edge, at one restart."""
+
+    total: float
+    re: float
+
+
+def _area_inside(values: np.ndarray, level: float) -> np.ndarray:
+    """For each triangle (rows of its three corner ``values``), the share of
+    its area where the linearly interpolated value is <= ``level``."""
+    v = np.sort(values, axis=1)
+    v0, v1, v2 = v[:, 0], v[:, 1], v[:, 2]
+    out = np.where(level >= v2, 1.0, 0.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        low = (level - v0) ** 2 / ((v1 - v0) * (v2 - v0))            # v0 < level <= v1
+        high = 1.0 - (v2 - level) ** 2 / ((v2 - v0) * (v2 - v1))    # v1 < level < v2
+    out = np.where((level > v0) & (level <= v1) & (v1 > v0), low, out)
+    out = np.where((level > v1) & (level < v2), high, out)
+    return np.clip(np.nan_to_num(out, nan=1.0), 0.0, 1.0)
+
+
+def plasma_share(restart, real_psi_edge: float, F0: float | None = None) -> PlasmaShare:
+    """Share of Ip_tot's integrand (-zj/R) and of Ipre_tot's
+    (|Vlight| F0/(|B| R) nre/R, i.e. F0/(|B| R) n_RE up to a constant) inside
+    n = 0 psi_N <= ``real_psi_edge``.
+
+    Toroidally averaged: zj's n = 0 part (it enters linearly), and n_RE's
+    n = 0 part with |B| from the n = 0 psi -- |B|'s toroidal variation is
+    second order in the perturbation. Integrated over the restart's
+    triangles at their centroids; a triangle the edge cuts counts the share
+    of its area inside, for psi_N linear across it (:func:`_area_inside`).
+    Without ``F0``, F0/(|B| R) is taken as 1 (B_pol neglected, ~1 % in
+    the weighting). nan for a current whose integrand is zero everywhere.
+    """
+    from ashen.diagnostics.re_density import read_re_density
+
+    d = read_re_density(restart)
+    t = d.triangles
+    r, z = d.R[t], d.Z[t]
+    det = (r[:, 1] - r[:, 0]) * (z[:, 2] - z[:, 0]) - (r[:, 2] - r[:, 0]) * (z[:, 1] - z[:, 0])
+    ok = np.abs(det) > 1e-14 * np.abs(det).max()
+    r, z, det, t = r[ok], z[ok], det[ok], t[ok]
+    area = 0.5 * np.abs(det)
+    Rc = r.mean(axis=1)
+    inside = _area_inside(d.psi_n[t], real_psi_edge)
+    w_total = -d.zj[t].mean(axis=1) / Rc * area
+    if F0 is None:
+        b_factor = 1.0
+    else:
+        ps = d.psi[t]
+        dR = ((ps[:, 1] - ps[:, 0]) * (z[:, 2] - z[:, 0]) - (ps[:, 2] - ps[:, 0]) * (z[:, 1] - z[:, 0])) / det
+        dZ = ((r[:, 1] - r[:, 0]) * (ps[:, 2] - ps[:, 0]) - (r[:, 2] - r[:, 0]) * (ps[:, 1] - ps[:, 0])) / det
+        b_factor = F0 / np.sqrt(F0**2 + dR**2 + dZ**2)          # F0 / (|B| R)
+    w_re = b_factor * d.n0[t].mean(axis=1) * area
+
+    def share(w):
+        whole = float(np.sum(w))
+        return float(np.sum(w * inside)) / whole if whole != 0.0 else float("nan")
+
+    return PlasmaShare(total=share(w_total), re=share(w_re))
+
+
+def current_totals(
+    paths: RunPaths, steps: list[int], sign: float | None, *,
+    region: str = "domain", real_psi_edge: float = 1.0, F0: float | None = None,
+) -> CurrentTotals:
     """Total, RE and thermal current at each step from the zeroD caches.
 
     A step without a usable cache is nan. With ``sign`` None (vpar_re_sign
     unknown) the RE and thermal currents are nan: their sign would be a guess.
+    ``region="plasma"``: only the current inside the real plasma edge
+    (:func:`plasma_share`, from each step's restart; nan where the step has
+    no readable restart).
     """
+    if region not in REGIONS:
+        raise ValueError(f"region must be one of {REGIONS}, got {region!r}")
     n = len(steps)
     time, total, runaway = (np.full(n, np.nan) for _ in range(3))
     for i, step in enumerate(steps):
@@ -208,4 +295,12 @@ def current_totals(paths: RunPaths, steps: list[int], sign: float | None) -> Cur
         total[i] = values.get("Ip_tot", np.nan)
         if sign is not None and "Ipre_tot" in values:
             runaway[i] = total_re_current(values["Ipre_tot"], sign)
+        if region == "plasma":
+            try:
+                share = plasma_share(paths.restart(step), real_psi_edge, F0)
+            except (OSError, ValueError, KeyError):
+                total[i] = runaway[i] = np.nan
+                continue
+            total[i] *= share.total
+            runaway[i] *= share.re
     return CurrentTotals(list(steps), time, total, runaway, total - runaway)

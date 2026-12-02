@@ -191,7 +191,7 @@ def test_viewer_section(tmp_path, monkeypatch):
     button, _, holder = viewer.re_current_view(run).children
     assert button.description == "Run analyse --diag re_current"
     controls, canvas, _ = holder.children[0].children
-    coords, step, *boxes = controls.children
+    coords, region, step, *boxes = controls.children
     assert coords.value == "Psi_N"
     before = bytes(canvas.children[0].value)
     step.value = 0
@@ -366,7 +366,7 @@ def test_viewer_switches_between_psi_n_and_r(tmp_path):
     assert viewer.re_current_steps(run, "R") == STEPS
     _, _, holder = viewer.re_current_view(run).children
     controls, canvas, ratio = holder.children[0].children
-    coords, step, *_ = controls.children
+    coords, region, step, *_ = controls.children
     shown = bytes(canvas.children[0].value)
     coords.value = "R"
     assert bytes(canvas.children[0].value) != shown and step.value == STEPS[-1]
@@ -429,3 +429,110 @@ def test_ratio_map_figure_puts_li_under_the_map_on_the_same_time_axis(tmp_path):
 
     assert plot_current_ratio_map(ratio_map, tmp_path / "f" / "r.png", li=li).is_file()
     assert len(ratio_map_figure(Figure(), ratio_map).axes) == 2      # without li: as before
+
+
+# --- the current inside the plasma edge only ---------------------------------------
+
+
+def _restart(path, *, index, zj, n_re, n_rho=41, n_theta=64):
+    """A polar-grid restart around (1.5, 0) with radius 0.4, psi_N = rho^2
+    (psi_axis_t / psi_bnd_t set so), toroidal current zj(R, Z) and runaway
+    density n_re(R, Z) (n = 0 only)."""
+    h5py = pytest.importorskip("h5py")
+    rho, theta = np.meshgrid(np.linspace(0, 1, n_rho),
+                             np.linspace(0, 2 * np.pi, n_theta, endpoint=False), indexing="ij")
+    R, Z = (1.5 + 0.4 * rho * np.cos(theta)).ravel(), (0.4 * rho * np.sin(theta)).ravel()
+    node = np.arange(n_rho * n_theta).reshape(n_rho, n_theta)
+    quads = np.array([
+        [node[i, j], node[i + 1, j], node[i + 1, (j + 1) % n_theta], node[i, (j + 1) % n_theta]]
+        for i in range(n_rho - 1) for j in range(n_theta)
+    ])
+    values = np.zeros((8, 4, 1, R.size))
+    values[0, 0, 0] = -1.0 + rho.ravel() ** 2
+    values[2, 0, 0] = zj(R, Z)
+    values[7, 0, 0] = n_re(R, Z) * R * 1e-20          # any positive scale: shares only
+    x = np.zeros((2, 4, 1, R.size))
+    x[0, 0, 0], x[1, 0, 0] = R, Z
+    with h5py.File(path, "w") as f:
+        f["values"], f["x"] = values, x
+        f["central_density"], f["central_mass"] = [0.01], [2.0]
+        f["index_now"], f["n_period"] = [index], [1]
+        f["psi_axis_t"], f["psi_bnd_t"] = np.full(max(index, 1), -1.0), np.zeros(max(index, 1))
+        f["vertex"], f["n_elements"] = quads.T + 1, [len(quads)]
+
+
+def test_plasma_share_matches_the_analytic_integral(tmp_path):
+    """Uniform zj: the share of -zj/R inside psi_N <= e is, over a circle of
+    radius a around R0, (R0 - sqrt(R0^2 - a^2 e)) / (R0 - sqrt(R0^2 - a^2))."""
+    _restart(tmp_path / "r.h5", index=1, zj=lambda R, Z: -np.ones_like(R),
+             n_re=lambda R, Z: np.ones_like(R))
+    for edge in (0.3, 0.6833):
+        share = rc.plasma_share(tmp_path / "r.h5", edge)
+        exact = (1.5 - np.sqrt(2.25 - 0.16 * edge)) / (1.5 - np.sqrt(2.25 - 0.16))
+        assert share.total == pytest.approx(exact, rel=0.03)
+        # n_RE uniform, F0/(|B| R) taken as 1: the plain area share, e
+        assert share.re == pytest.approx(edge, rel=0.03)
+
+
+def test_plasma_share_of_current_only_outside_or_only_inside(tmp_path):
+    psi = lambda R, Z: ((R - 1.5) ** 2 + Z ** 2) / 0.16
+    _restart(tmp_path / "r.h5", index=1,
+             zj=lambda R, Z: np.where(psi(R, Z) >= 0.8, -1.0, 0.0),
+             n_re=lambda R, Z: np.where(psi(R, Z) <= 0.3, 1.0, 0.0))
+    share = rc.plasma_share(tmp_path / "r.h5", 0.6, F0=3.0)
+    assert share.total == pytest.approx(0.0, abs=1e-12)
+    assert share.re == pytest.approx(1.0, abs=1e-12)
+
+
+def test_totals_inside_the_plasma(tmp_path):
+    run, paths = _folder(tmp_path)
+    psi = lambda R, Z: ((R - 1.5) ** 2 + Z ** 2) / 0.16
+    # runaways only on rings well inside the edge (psi_N <= 0.45; the next ring
+    # out, 0.49, carries none), so every triangle carrying them is inside 0.5
+    for step in STEPS[:2]:                       # step 200 has no restart
+        _restart(paths.restart(step), index=step + 1,
+                 zj=lambda R, Z: np.where(psi(R, Z) <= 0.5, -2.0, -1.0),
+                 n_re=lambda R, Z: np.where(psi(R, Z) <= 0.45, 1.0, 0.0))
+    whole = rc.current_totals(paths, STEPS, 1.0)
+    inside = rc.current_totals(paths, STEPS, 1.0, region="plasma", real_psi_edge=0.5)
+    share = rc.plasma_share(paths.restart(0), 0.5)
+    assert 0.5 < share.total < 1.0 and share.re == pytest.approx(1.0)
+    np.testing.assert_allclose(inside.total[:2], whole.total[:2] * share.total)
+    np.testing.assert_allclose(inside.re[:2], whole.re[:2])
+    np.testing.assert_allclose(inside.thermal[:2], inside.total[:2] - inside.re[:2])
+    assert np.isnan(inside.total[2]) and np.isnan(inside.re[2])
+    with pytest.raises(ValueError, match="region must be"):
+        rc.current_totals(paths, STEPS, 1.0, region="core")
+
+
+def test_viewer_toggles_between_the_whole_domain_and_the_plasma(tmp_path):
+    w = pytest.importorskip("ipywidgets")
+    from ashen import viewer
+
+    run, paths = _folder(tmp_path)
+    for step in STEPS:
+        _restart(paths.restart(step), index=step + 1, zj=lambda R, Z: -np.ones_like(R),
+                 n_re=lambda R, Z: np.ones_like(R))
+    fig = viewer.re_current_figure(run, 100, region="plasma")
+    assert fig.axes[0].get_title(loc="left").startswith("Current inside the plasma edge")
+    assert viewer.re_current_figure(run, 100).axes[0].get_title(loc="left") == \
+        "Current through the poloidal plane"
+    _, _, holder = viewer.re_current_view(run).children
+    controls, canvas, _ = holder.children[0].children
+    coords, region, step, *_ = controls.children
+    assert region.value == "domain"
+    before = bytes(canvas.children[0].value)
+    region.value = "plasma"
+    assert bytes(canvas.children[0].value) != before
+
+
+def test_area_inside_a_cut_triangle():
+    from ashen.diagnostics.re_current import _area_inside
+
+    tri = np.array([[0.0, 1.0, 2.0]])
+    levels = (-1.0, 0.5, 1.0, 1.5, 3.0)
+    expected = (0.0, 0.125, 0.5, 0.875, 1.0)     # linear 0..2 over the triangle
+    for level, want in zip(levels, expected):
+        assert _area_inside(tri, level)[0] == pytest.approx(want)
+    assert _area_inside(np.array([[1.0, 1.0, 1.0]]), 1.0)[0] == 1.0
+    assert _area_inside(np.array([[1.0, 1.0, 1.0]]), 0.9)[0] == 0.0
