@@ -4,6 +4,20 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-02: case viewer: E×B flow over the runaway density map
+
+- The "Runaway density" section has a new **E×B flow** menu (off / n > 0
+  part / every n). It draws the poloidal E×B flow at the map's toroidal
+  angle as streamlines over the n_RE colour map, with line width
+  following the speed and the largest speed in m/s under the map.
+  `re_density_figure(..., flow="kink" | "all")` in a notebook.
+- Why: to see whether n_RE's lobes and fingers follow the kink's
+  convection cells.
+- The flow comes from u in the restart: v_R = −R ∂u/∂Z, v_Z = R ∂u/∂R, over
+  `sqrt_mu0_rho0`, the same as jorek2_postproc's `V_ExB_R/Z` and the flow in
+  the n_RE equation (`diagnostics.re_flow`). Tests check it exactly against
+  that formula for a linear u.
+
 ## 2026-12-02: n_RE on the connection-length figures (`lc_nre`, `lc_theta` contours)
 
 - New plot diag `lc_nre`: `poinc_dir/LCnRE_<first>_<last>.png`. It puts the

@@ -716,6 +716,19 @@ difference as fractions of that step's density (all harmonics, then n = 0
 alone), or "none, identical" when nothing moved. Values are on the grid
 nodes, linear in between.
 
+The **E×B flow** menu draws the poloidal E×B flow at the same toroidal
+angle as streamlines over the n_RE map. This is the flow that carries n_RE
+in JOREK's RE-fluid equation. Line width follows the speed, and the largest
+speed (m/s) is under the map. Choose "n > 0 part (the kink)" to see the
+kink's convection cells, or "every n" to include the n = 0 rotation. It is
+read from the restart's u (variable 2): v_R = −R ∂u/∂Z,
+v_Z = R ∂u/∂R, over `sqrt_mu0_rho0`, as jorek2_postproc's
+`V_ExB_R`/`V_ExB_Z`. u is fitted smoothly over the nodes and differentiated
+there, so it is good for the pattern, not for exact speeds. A
+streamline is the flow at one instant and one angle, not the path the
+plasma takes: the kink pattern itself rotates toroidally. Step through the
+restarts to see n_RE carried along.
+
 **Setting the steps.** The "Steps to analyse (cases.toml)" section sets
 this run's `steps` in the campaign's cases.toml from a start step and a
 step size: it writes `steps = { start = <start>, step = <size> }`, the
