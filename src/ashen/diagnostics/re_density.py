@@ -26,7 +26,10 @@ import numpy as np
 
 from ashen.physics import ELEMENTARY_CHARGE, MU_0
 
-__all__ = ["DensityChange", "ReDensity", "density_change", "read_re_density", "sample_nodes"]
+__all__ = [
+    "DensityChange", "ReDensity", "RE_FLUID_FIELDS", "density_change", "has_re_fluid",
+    "node_volumes", "read_re_density", "sample_nodes",
+]
 
 _SPEED_OF_LIGHT = 299792458.0
 _ATOMIC_MASS_UNIT = 1.66053906660e-27
@@ -53,6 +56,19 @@ class ReDensity:
     n_period: int
     #: |Ipre_tot| JOREK itself recorded for this step, A; nan if not in the file.
     ipre_tot: float
+    #: psi at the magnetic axis and the boundary JOREK recorded for this
+    #: step (psi_axis_t/psi_bnd_t), JOREK units; nan if not in the file.
+    psi_axis: float = float("nan")
+    psi_bnd: float = float("nan")
+
+    @property
+    def psi_n(self) -> np.ndarray:
+        """JOREK's normalised flux on the nodes, from the n = 0 psi:
+        ``(psi - psi_axis) / (psi_bnd - psi_axis)``, as get_psi_n does
+        (jorek2_poincare.f90). Raises ValueError without the two values."""
+        if not (np.isfinite(self.psi_axis) and np.isfinite(self.psi_bnd)):
+            raise ValueError(f"restart {self.index}: no psi_axis_t/psi_bnd_t to normalise psi by")
+        return (self.psi - self.psi_axis) / (self.psi_bnd - self.psi_axis)
 
     @property
     def n0(self) -> np.ndarray:
@@ -150,7 +166,7 @@ class DensityChange:
         return self.rms == 0.0 and self.peak == 0.0
 
 
-def _node_volumes(d: ReDensity) -> np.ndarray:
+def node_volumes(d: ReDensity) -> np.ndarray:
     """Each node's share of the volume per radian, R dA with each triangle's
     area split equally between its three corners."""
     t = d.triangles
@@ -180,7 +196,7 @@ def density_change(now: ReDensity, ref: ReDensity, *, n_phi: int = 32) -> Densit
 
     a, b = padded(now.harmonics), padded(ref.harmonics)
     diff = a - b
-    weights = _node_volumes(ref)
+    weights = node_volumes(ref)
     mode_weight = np.r_[1.0, np.full(size - 1, 0.5)][:, None]
 
     def rms(h):
@@ -217,7 +233,13 @@ def read_re_density(path: Path | str) -> ReDensity:
         missing = [k for k in ("values", "x", "central_density", "central_mass") if k not in f]
         if missing:
             raise ValueError(f"{path.name}: no {', '.join(missing)} in this restart")
-        values, x = f["values"][()], f["x"][()]
+        # Only the three variables used: on a large grid `values` is tens of
+        # MB per restart, and a time series reads hundreds of them.
+        n_var = f["values"].shape[0]
+        psi_n0 = f["values"][0, 0, 0, :]
+        zj_n0 = f["values"][2, 0, 0, :]
+        nre = f["values"][n_var - 1, 0, :, :]
+        x = f["x"][()]
         rho_0 = float(f["central_density"][0]) * 1e20 * float(f["central_mass"][0]) * _ATOMIC_MASS_UNIT
         index = int(f["index_now"][0]) if "index_now" in f else 0
         n_period = int(f["n_period"][0]) if "n_period" in f else 1
@@ -227,6 +249,10 @@ def read_re_density(path: Path | str) -> ReDensity:
         ipre = float("nan")
         if "Ipre_tot_t" in f and 0 < index <= f["Ipre_tot_t"].shape[0]:
             ipre = abs(float(f["Ipre_tot_t"][index - 1]))
+        psi_axis = psi_bnd = float("nan")
+        if "psi_axis_t" in f and "psi_bnd_t" in f and 0 < index <= f["psi_axis_t"].shape[0]:
+            psi_axis = float(f["psi_axis_t"][index - 1])
+            psi_bnd = float(f["psi_bnd_t"][index - 1])
         quads = None
         if "vertex" in f:
             n_elements = int(f["n_elements"][0]) if "n_elements" in f else f["vertex"].shape[1]
@@ -241,12 +267,32 @@ def read_re_density(path: Path | str) -> ReDensity:
     else:
         triangles = np.vstack([quads[:, [0, 1, 2]], quads[:, [0, 2, 3]]])
 
-    harmonics = values[-1, 0, :, :] * np.sqrt(rho_0 / MU_0) / (ELEMENTARY_CHARGE * R)
+    harmonics = nre * np.sqrt(rho_0 / MU_0) / (ELEMENTARY_CHARGE * R)
     n0 = harmonics[0]
     if n0.size and n0[np.argmax(np.abs(n0))] < 0:
         harmonics = -harmonics
     return ReDensity(
         index=index, time=time, R=R, Z=Z, triangles=triangles,
-        psi=values[0, 0, 0, :], zj=values[2, 0, 0, :],
+        psi=psi_n0, zj=zj_n0,
         harmonics=harmonics, n_period=n_period, ipre_tot=ipre,
+        psi_axis=psi_axis, psi_bnd=psi_bnd,
     )
+
+
+#: in_main fields that only a run with the RE fluid sets.
+RE_FLUID_FIELDS = ("vpar_re_sign", "re_initialize", "initial_re_current_fraction")
+
+
+def has_re_fluid(in_main: Path | str) -> bool:
+    """Whether in_main sets any RE-fluid field. A restart does not say which
+    variable is which, so this is what stands between an n_RE figure and
+    showing some other model's last variable as n_RE."""
+    from ashen.namelist import NamelistError, read_field
+
+    for name in RE_FLUID_FIELDS:
+        try:
+            read_field(in_main, name)
+            return True
+        except (OSError, NamelistError):
+            continue
+    return False

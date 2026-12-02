@@ -22,12 +22,14 @@ __all__ = ["CACHED_STEP_DIAGS", "cached_steps"]
 #: Diags whose figures are drawn over restart steps; the rest (the particle
 #: diags, scan_map) have no step list for ``--step all`` to fill.
 CACHED_STEP_DIAGS = (
-    "poincare", "connection_length", "lc_theta", "theta_hist", "wetted_fraction",
-    "four", "profiles", "re_current", "zerod",
+    "poincare", "connection_length", "lc_theta", "lc_nre", "theta_hist",
+    "wetted_fraction", "four", "profiles", "re_current", "zerod",
 )
 
 #: The diags drawn from the Poincare caches.
-_FROM_POINCARE = ("poincare", "connection_length", "lc_theta", "theta_hist", "wetted_fraction")
+_FROM_POINCARE = (
+    "poincare", "connection_length", "lc_theta", "lc_nre", "theta_hist", "wetted_fraction",
+)
 
 
 def _steps_named_like(example: Path, step_str: str) -> set[int]:

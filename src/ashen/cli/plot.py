@@ -107,8 +107,13 @@ from ashen.jorek2 import Jorek2Error, Jorek2Run, enable_tool_output, run_zero_d
 from ashen.logfile import LogfileError, extract_from_file, r_axis
 from ashen.paths import RunPaths, read_float
 from ashen.plotting.colors import DISCRETE_PALETTE
+from ashen.diagnostics.re_density import has_re_fluid, read_re_density
+from ashen.diagnostics.re_flux import read_surface_profile, theta_psi_field
+from ashen.padding import restart_steps as _restart_steps
 from ashen.plotting.connection_length import (
+    _row_edges,
     plot_connection_length_map,
+    plot_lc_nre,
     plot_theta_connection_length_map,
 )
 from ashen.plotting.four_modes import plot_mode_amplitudes, plot_mode_radial
@@ -153,7 +158,7 @@ from ashen.particle_programs import DIAG_FILES, SETTINGS_FILE, find_diag_file
 from ashen.ptracing import LOG_FILE, other_traces, ptrace_dir, ptrace_label, traced_start
 
 DIAG_CHOICES = (
-    "poincare", "connection_length", "lc_theta", "four", "profiles", "theta_hist", "wetted_fraction",
+    "poincare", "connection_length", "lc_theta", "lc_nre", "four", "profiles", "theta_hist", "wetted_fraction",
     "scan_map", "particles", "particle_exits", "particle_wetted", "particle_loss",
     "re_current",
 )
@@ -180,6 +185,7 @@ ANALYSE_FOR_DIAG = {
     "poincare": "poincare",
     "connection_length": "poincare",
     "lc_theta": "poincare",
+    "lc_nre": "poincare",
     "theta_hist": "poincare",
     "wetted_fraction": "poincare",
     "four": "four",
@@ -384,16 +390,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--linear", action="store_true",
-        help="connection_length, lc_theta: linear colour scale instead of the default log",
+        help="connection_length, lc_theta, lc_nre: linear colour scale instead of the default log",
     )
     parser.add_argument(
         "--smooth", action="store_true",
-        help="connection_length: smooth over time, ignoring confined (inf) cells",
+        help="connection_length, lc_nre: smooth over time, ignoring confined (inf) cells",
     )
     parser.add_argument(
         "--psi-range", type=float, nargs=2, metavar=("MIN", "MAX"), default=None,
-        help="connection_length, lc_theta: restrict the plotted psi_n axis to [MIN, MAX] "
+        help="connection_length, lc_theta, lc_nre: restrict the plotted psi_n axis to [MIN, MAX] "
         "(applied on top of the case's lc_psi_n_in, or psi_n_in if unset)",
+    )
+    parser.add_argument(
+        "--no-nre-contours", action="store_true",
+        help="lc_theta: leave out the n_RE contours drawn over the map in a run "
+        "with the RE fluid",
     )
     parser.add_argument(
         "--four-linear", action="store_true",
@@ -740,6 +751,137 @@ def _lc_psi_n_in(case: Case, psi_range: tuple[float, float] | None) -> list[floa
     return psi_n_in
 
 
+def _lc_theta_nre(paths: RunPaths, step: int, records, axis, real_psi_edge: float):
+    """``((theta, psi_n, n_RE), phi)`` on the nodes of this step's restart,
+    at the toroidal angle the lines started from (the Poincare section),
+    or ``(None, 0.0)`` -- said why -- if there is no usable restart."""
+    phis = {k.phi for k in records if not np.isnan(k.phi)}
+    if len(phis) != 1:
+        print(f"  step {step}: no n_RE contours, the lines do not share one start angle")
+        return None, 0.0
+    phi = phis.pop()
+    restart = paths.restart(step)
+    if not restart.is_file():
+        print(f"  step {step}: no n_RE contours, no restart {restart.name}")
+        return None, 0.0
+    try:
+        d = read_re_density(restart)
+        return theta_psi_field(d, axis, phi, real_psi_edge=real_psi_edge), phi
+    except ValueError as exc:
+        print(f"  step {step}: no n_RE contours -- {exc}")
+        return None, 0.0
+
+
+def _restart_true_time(path: Path) -> float:
+    """t_now in seconds from a restart, nan if it does not say."""
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        if "t_now" in f and "sqrt_mu0_rho0" in f:
+            return float(f["t_now"][0]) * float(f["sqrt_mu0_rho0"][0])
+    return float("nan")
+
+
+def _plot_lc_nre(
+    case: Case,
+    paths: RunPaths,
+    steps: list[int],
+    *,
+    log: bool,
+    smooth: bool,
+    dpi: int | None,
+    psi_range: tuple[float, float] | None = None,
+    n_workers: int = 1,
+    n_bins: int = 40,
+) -> None:
+    """The LCnRE figure: the LCTT map over the change in the surface-averaged
+    n = 0 n_RE, sharing time and psi_n axes.
+
+    The LC panel uses ``steps`` (Poincare caches). The n_RE panel reads
+    every restart from the first of them to the last -- n_RE needs no
+    gathering, so it gets the full time resolution the restarts allow --
+    and is relative to the first of those restarts.
+    """
+    if not has_re_fluid(paths.in_main):
+        print(f"  lc_nre: skipped, {paths.in_main.name} sets no RE-fluid field")
+        return
+    real_psi_edge = read_float(paths.real_psi_edge)
+    try:
+        R0 = r_axis(paths.log)
+    except LogfileError as exc:
+        print(f"  error: {exc}")
+        return
+    psi_n_in = _lc_psi_n_in(case, psi_range)
+    if psi_n_in is None:
+        return
+    steps = sorted(steps)
+    psi_n_targets = [p * real_psi_edge for p in psi_n_in]
+    records_by_step = {step: read_step(paths, step) for step in steps}
+    matrix = connection_length_matrix(
+        records_by_step, steps, psi_n_targets, real_psi_edge=real_psi_edge, R0=R0
+    )
+
+    nre_steps = [s for s in _restart_steps(paths.run_dir) if steps[0] <= s <= steps[-1]]
+    if not nre_steps:
+        print(f"  lc_nre: skipped, no restart between steps {steps[0]} and {steps[-1]}")
+        return
+    psi_sorted = np.sort(np.asarray(psi_n_in, dtype=float))
+    top = _row_edges(psi_sorted)[-1]
+    edges = np.linspace(0.0, top, n_bins + 1)
+    files = [paths.restart(s) for s in nre_steps]
+    print(f"  lc_nre: n_RE from {len(files)} restart(s), steps {nre_steps[0]} to {nre_steps[-1]}")
+    try:
+        if n_workers > 1 and len(files) > 1:
+            with ProcessPoolExecutor(max_workers=n_workers) as executor:
+                profiles = list(executor.map(
+                    read_surface_profile, files,
+                    [edges] * len(files), [real_psi_edge] * len(files),
+                ))
+        else:
+            profiles = [read_surface_profile(f, edges, real_psi_edge) for f in files]
+    except ValueError as exc:
+        print(f"  lc_nre: skipped -- {exc}")
+        return
+    nre_times = np.array([p.time for p in profiles])
+    if not np.isfinite(nre_times).all():
+        print("  lc_nre: skipped, a restart does not record its time (t_now)")
+        return
+
+    lc_times = _read_true_times(case, paths, steps, n_workers=n_workers)
+    if lc_times is None:
+        # No zeroD cache: the restarts carry the same time.
+        try:
+            lc_times = [_restart_true_time(paths.restart(s)) for s in steps]
+        except OSError:
+            lc_times = [float("nan")]
+        if not np.isfinite(lc_times).all():
+            print("  lc_nre: skipped, no zeroD cache or restart time for every LC step")
+            return
+
+    values = np.array([p.values for p in profiles])
+    ref = values[0]
+    peak = np.nanmax(ref) if np.isfinite(ref).any() else np.nan
+    if not peak > 0:
+        print("  lc_nre: skipped, the reference restart has no positive n_RE in range")
+        return
+    change = (values - ref) / peak
+
+    order = np.argsort(psi_n_in)
+    front = np.full(len(steps), np.nan)
+    for row in range(len(steps)):
+        open_ = np.isfinite(matrix[row][order])
+        if open_.any():
+            front[row] = np.asarray(psi_n_in, dtype=float)[order][np.argmax(open_)]
+
+    out = plot_lc_nre(
+        matrix, np.asarray(lc_times), psi_n_in, nre_times, edges, change,
+        paths.figures_dir / f"LCnRE_{steps[0]}_{steps[-1]}.png",
+        front=front, ref_time=float(nre_times[0]), log=log, smooth=smooth,
+        **_dpi_kwargs(dpi),
+    )
+    print(f"  {out}")
+
+
 def _plot_lc_theta(
     case: Case,
     paths: RunPaths,
@@ -749,10 +891,12 @@ def _plot_lc_theta(
     dpi: int | None,
     psi_range: tuple[float, float] | None = None,
     n_workers: int = 1,
+    nre_contours: bool = True,
 ) -> None:
     """One LCtheta figure per step: each field line's own connection length
     against the psi_n and poloidal angle it started at -- the spread the
-    LC map's per-surface harmonic mean averages away."""
+    LC map's per-surface harmonic mean averages away. In a run with the RE
+    fluid, n_RE at the Poincare section is contoured over it."""
     real_psi_edge = read_float(paths.real_psi_edge)
     try:
         R0 = r_axis(paths.log)
@@ -765,7 +909,15 @@ def _plot_lc_theta(
     psi_n_targets = [p * real_psi_edge for p in psi_n_in]
 
     true_times = _read_true_times(case, paths, steps, n_workers=n_workers)
+    if true_times is None:
+        # No zeroD cache: the restarts carry the same time, where present.
+        true_times = [
+            _restart_true_time(paths.restart(s)) if paths.restart(s).is_file() else None
+            for s in steps
+        ]
+        true_times = [None if t is None or not np.isfinite(t) else t for t in true_times]
     kwargs = _dpi_kwargs(dpi)
+    with_nre = nre_contours and has_re_fluid(paths.in_main)
     for i, step in enumerate(steps):
         records = read_step(paths, step)
         if not records:
@@ -778,10 +930,12 @@ def _plot_lc_theta(
         except AxisRecoveryError as exc:
             print(f"  step {step}: skipped, cannot place start points in theta -- {exc}")
             continue
+        nre, phi = (_lc_theta_nre(paths, step, records, data.axis, real_psi_edge)
+                    if with_nre else (None, 0.0))
         out = plot_theta_connection_length_map(
             data, psi_n_in, step, paths.figures_dir,
             true_time=None if true_times is None else true_times[i],
-            log=log, **kwargs,
+            nre=nre, nre_phi=phi, log=log, **kwargs,
         )
         if out is None:
             print(f"  step {step}: no cached line of the requested psi_n_in has a "
@@ -2641,6 +2795,7 @@ def _run_case(
     ptrace_wetted_profiles: bool | None = None,
     ptrace_wetted_empty_color: str | None = None,
     ptrace_wetted_cmap_range: list[float] | None = None,
+    nre_contours: bool = True,
 ) -> None:
     run_dir = Path.cwd() / case.name
     if not run_dir.is_dir():
@@ -2679,6 +2834,12 @@ def _run_case(
         _plot_lc_theta(
             case, paths, step_lists["lc_theta"],
             log=log, dpi=dpi, psi_range=psi_range, n_workers=n_workers,
+            nre_contours=nre_contours,
+        )
+    if "lc_nre" in diags:
+        _plot_lc_nre(
+            case, paths, step_lists["lc_nre"],
+            log=log, smooth=smooth, dpi=dpi, psi_range=psi_range, n_workers=n_workers,
         )
     if "four" in diags:
         _plot_four_modes(
@@ -4029,6 +4190,7 @@ def main(argv: list[str] | None = None) -> int:
                 n_workers=n_workers,
                 render_workers=_resolve_n_workers(args),
                 psi_range=psi_range,
+                nre_contours=not args.no_nre_contours,
                 four_log=not args.four_linear,
                 four_radial_log=args.four_radial_log,
                 four_radial_quantity=args.four_radial_quantity,

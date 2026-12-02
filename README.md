@@ -1290,6 +1290,42 @@ python ~/ashen/bin/plot --case "qa2.1_g2.3/eta1e-3_RE" --diag lc_theta --step 42
   are evenly spaced along the flux surface, not in theta, so each row's
   cells have their own widths.
 - Legacy `.npz` caches record no start points, so they give no figure.
+- In a run with the RE fluid (in_main sets `vpar_re_sign`, `re_initialize`
+  or `initial_re_current_fraction`), n_RE at the Poincare section's toroidal
+  angle is contoured over the map. It is read from the step's restart, and
+  the levels are 0.02-0.9 of the largest n_RE in view. `--no-nre-contours`
+  leaves them out. This shows where the runaways sit relative to the
+  stochastic region (for example, held in intact islands). It mixes
+  displacement with transport, so it does not show whether they moved.
+
+### Connection length and n_RE transport over time (`lc_nre`)
+
+`plot --diag lc_nre` writes `poinc_dir/LCnRE_<first>_<last>.png` for a run
+with the RE fluid. It has two panels on one time axis and the same psi_n axis:
+
+- top: the LCTT map of the requested steps (Poincare caches, as
+  `connection_length`; `--linear`, `--smooth`, `--psi-range`, `lc_psi_n_in`
+  apply);
+- bottom: the change in the surface-averaged n=0 n_RE since the first
+  restart in the range, divided by that restart's peak. It reads **every**
+  restart from the first requested step to the last. n_RE needs no
+  gathering, so this panel gets the restarts' full time resolution.
+- A dashed line on both panels marks the innermost requested surface with
+  a field line leaving (L_c finite).
+
+Radial transport shows up as blue inside and red outside wherever the
+dashed line has moved in. A flat bottom panel under an open top one means
+the field is stochastic but the runaways are not moving.
+
+- psi_n on the nodes is the n=0 psi normalised with the
+  `psi_axis_t`/`psi_bnd_t` JOREK recorded for that restart, divided by
+  `real_psi_edge` to match the LC axis. Each bin is the volume-weighted mean
+  of the nodes in it (40 bins). Like the case viewer's density view, it uses
+  node values, not JOREK's Bezier interpolation: good for seeing where n_RE
+  moves, not for percent-level numbers. A bin no node falls in is grey.
+- Times come from the zeroD cache for the LC panel when there is one,
+  otherwise from the restarts' own `t_now`, as the n_RE panel uses.
+- `--n-workers` reads the restarts in parallel.
 
 ### Highlighting rational surfaces in Poincare plots
 
