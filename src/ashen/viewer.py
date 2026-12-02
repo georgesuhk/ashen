@@ -34,6 +34,7 @@ from ashen.diagnostics.equilibrium import AchievedQLi, achieved_q_li, li_series
 from ashen.diagnostics.four_modes import max_amplitude_series, radial_amplitude_series
 from ashen.diagnostics.profiles import read_profile_series
 from ashen.diagnostics.qprofile import find_rational_surfaces, read_qprofile
+from ashen.diagnostics.re_density import RE_FLUID_FIELDS, has_re_fluid
 from ashen.namelist import NamelistError, read_boundary_points, read_field
 from ashen.padding import PaddingError, restart_steps
 from ashen.paths import RunPaths, read_float
@@ -709,21 +710,12 @@ def equilibrium_figure(run_dir: Path | str, step: int = 0, *, levels: int = 14):
     return fig
 
 
-#: in_main fields that only a run with the RE fluid sets.
-_RE_FLUID_FIELDS = ("vpar_re_sign", "re_initialize", "initial_re_current_fraction")
+_RE_FLUID_FIELDS = RE_FLUID_FIELDS
 
 
 def _has_re_fluid(paths: RunPaths) -> bool:
-    """Whether in_main sets any RE-fluid field. A restart does not say which
-    variable is which, so this is what stands between the density view and
-    showing some other model's last variable as n_RE."""
-    for name in _RE_FLUID_FIELDS:
-        try:
-            read_field(paths.in_main, name)
-            return True
-        except (OSError, NamelistError):
-            continue
-    return False
+    """Whether in_main sets any RE-fluid field (re_density.has_re_fluid)."""
+    return has_re_fluid(paths.in_main)
 
 
 def _change_line(now, ref, label: str) -> str:

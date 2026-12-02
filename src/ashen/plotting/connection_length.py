@@ -24,7 +24,14 @@ __all__ = [
     "plot_connection_length_map",
     "draw_theta_connection_length_map",
     "plot_theta_connection_length_map",
+    "draw_nre_contours",
+    "plot_lc_nre",
+    "NRE_CONTOUR_FRACTIONS",
 ]
+
+#: n_RE contour levels over the LCtheta map, as fractions of the largest
+#: n_RE in the plotted region.
+NRE_CONTOUR_FRACTIONS = (0.02, 0.1, 0.3, 0.5, 0.7, 0.9)
 
 #: Legacy hardcoded bounds (data_jorek.py:605-606,655) -- connection lengths
 #: below/above these saturate the colour scale. Kept as-is; not a physics
@@ -186,6 +193,43 @@ def draw_theta_connection_length_map(
     return pcm
 
 
+def draw_nre_contours(ax, theta: np.ndarray, psi_n: np.ndarray, values: np.ndarray) -> "object | None":
+    """Contours of n_RE given on scattered nodes at (theta, psi_n), over
+    whatever ``ax`` already shows, within its current limits. Levels are
+    :data:`NRE_CONTOUR_FRACTIONS` of the largest value in view, labelled as
+    those fractions. White with a black edge, to read over both the colour
+    map and black (confined) cells. None if no node is in view.
+
+    Nodes are copied at theta +- 2 pi so contours run through the +-pi
+    seam, triangulated (in theta, 2 pi psi_n, so both axes weigh about the
+    same) and interpolated linearly onto a regular grid.
+    """
+    import matplotlib.patheffects as pe
+    from matplotlib.tri import LinearTriInterpolator, Triangulation
+
+    y_lo, y_hi = ax.get_ylim()
+    margin = 0.1 * (y_hi - y_lo)
+    sel = (psi_n >= y_lo - margin) & (psi_n <= y_hi + margin) & np.isfinite(values)
+    if sel.sum() < 3:
+        return None
+    th = np.concatenate([theta[sel] + k * 2 * np.pi for k in (-1, 0, 1)])
+    yy = np.tile(psi_n[sel], 3)
+    vv = np.tile(values[sel], 3)
+    near = np.abs(th) <= np.pi + 1.0
+    th, yy, vv = th[near], yy[near], vv[near]
+    tri = Triangulation(th, yy, Triangulation(th, 2 * np.pi * yy).triangles)
+    TH, Y = np.meshgrid(np.linspace(-np.pi, np.pi, 361), np.linspace(y_lo, y_hi, 241))
+    grid = LinearTriInterpolator(tri, vv)(TH, Y)
+    peak = float(np.nanmax(grid)) if np.ma.count(grid) else 0.0
+    if not peak > 0:
+        return None
+    levels = [peak * f for f in NRE_CONTOUR_FRACTIONS]
+    cs = ax.contour(TH, Y, grid, levels=levels, colors="w", linewidths=0.9)
+    cs.set(path_effects=[pe.withStroke(linewidth=2.0, foreground="k")])
+    ax.clabel(cs, fmt={lev: f"{f:g}" for lev, f in zip(cs.levels, NRE_CONTOUR_FRACTIONS)}, fontsize=7)
+    return cs
+
+
 def plot_theta_connection_length_map(
     data: ThetaConnectionLengths,
     psi_n: np.ndarray,
@@ -193,12 +237,18 @@ def plot_theta_connection_length_map(
     out_dir: Path | str,
     *,
     true_time: float | None = None,
+    nre: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    nre_phi: float = 0.0,
     log: bool = True,
     figsize: tuple[float, float] = (7, 5),
     dpi: int = DEFAULT_DPI,
 ) -> Path | None:
     """Draw and save one step's LCtheta figure. None (nothing written) if
-    no requested surface has cached lines."""
+    no requested surface has cached lines.
+
+    ``nre``: ``(theta, psi_n, n_RE)`` on the nodes
+    (re_flux.theta_psi_field) to contour over the map; ``nre_phi`` is the
+    toroidal angle it was taken at, for the title."""
     import matplotlib.pyplot as plt
 
     out_dir = Path(out_dir)
@@ -215,7 +265,80 @@ def plot_theta_connection_length_map(
         title = f"step {step}"
         if true_time is not None:
             title += rf", t = {true_time * 1e6:.1f} $\mu s$"
-        ax.set_title(title)
+        if nre is not None and draw_nre_contours(ax, *nre) is not None:
+            title += (
+                "\n" + rf"contours: $n_{{RE}}$ at $\varphi$ = {np.degrees(nre_phi):g}$^\circ$"
+                " (the Poincare section), fraction of its max"
+            )
+        ax.set_title(title, fontsize=10)
+        fig.tight_layout()
+        fig.savefig(out_path, dpi=dpi)
+    plt.close(fig)
+    return out_path
+
+
+def plot_lc_nre(
+    matrix: np.ndarray,
+    lc_times: np.ndarray,
+    psi_n: np.ndarray,
+    nre_times: np.ndarray,
+    nre_edges: np.ndarray,
+    nre_change: np.ndarray,
+    out_path: Path | str,
+    *,
+    front: np.ndarray,
+    ref_time: float,
+    log: bool = True,
+    smooth: bool = False,
+    figsize: tuple[float, float] = (7, 7.5),
+    dpi: int = DEFAULT_DPI,
+) -> Path:
+    """The LCnRE figure: the LCTT map (top) over the change in the
+    surface-averaged n = 0 n_RE since the reference restart (bottom), on
+    one time axis and the same psi_n axis.
+
+    ``nre_change`` is (n_times, n_bins) over the bins ``nre_edges``,
+    already normalised (by the reference profile's peak). ``front``: per
+    LC time, the innermost requested psi_n with any field line leaving
+    (nan if none) -- drawn dashed on both panels. Times in seconds.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import Normalize
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    x_lc = np.asarray(lc_times) * 1e6
+    x_nre = np.asarray(nre_times) * 1e6
+    centres = 0.5 * (nre_edges[1:] + nre_edges[:-1])
+
+    with style():
+        fig, (top, bottom) = plt.subplots(2, 1, figsize=figsize, sharex=True)
+        pcm = draw_connection_length_map(top, matrix, x_lc, psi_n, log=log, smooth=smooth)
+        fig.colorbar(pcm, ax=top, label="Connection Length [m]")
+
+        span = float(np.nanmax(np.abs(nre_change))) if np.isfinite(nre_change).any() else 0.0
+        span = span if span > 0 else 1.0
+        cmap = plt.get_cmap("RdBu_r").with_extremes(bad="0.85")
+        pc2 = bottom.pcolormesh(
+            x_nre, centres, np.ma.masked_invalid(nre_change.T), cmap=cmap,
+            norm=Normalize(vmin=-span, vmax=span), shading="nearest",
+        )
+        fig.colorbar(
+            pc2, ax=bottom,
+            label=r"$\Delta\langle n_{RE,0}\rangle$ / peak $\langle n_{RE,0}\rangle$"
+            + rf" at {ref_time * 1e6:.1f} $\mu s$",
+        )
+        for ax, color in ((top, "w"), (bottom, "k")):
+            if np.isfinite(front).any():
+                ax.plot(x_lc, front, color=color, lw=1.2, ls="--", marker=".", ms=3)
+        bottom.set_ylim(top.get_ylim())
+        bottom.set_ylabel(r"$\Psi_N$")
+        bottom.set_xlabel(r"t [$\mu s$]")
+        top.set_title(
+            "Connection length (top) and change in the surface-averaged n=0 $n_{RE}$ (bottom)\n"
+            "dashed: innermost surface with a field line leaving",
+            fontsize=10,
+        )
         fig.tight_layout()
         fig.savefig(out_path, dpi=dpi)
     plt.close(fig)

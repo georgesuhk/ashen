@@ -4,6 +4,24 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-02: n_RE on the connection-length figures (`lc_nre`, `lc_theta` contours)
+
+- New plot diag `lc_nre`: `poinc_dir/LCnRE_<first>_<last>.png`. It puts the
+  LCTT map over the change in the surface-averaged n=0 n_RE since the first
+  restart, using every restart in the step range, on shared time and psi_n
+  axes. A dashed line marks the innermost surface with an open field line.
+  Use: `plot --diag lc_nre --step A --step B ...` (or the case's steps).
+- `lc_theta` now contours n_RE at the Poincare section over the per-line
+  map in a run with the RE fluid; `--no-nre-contours` leaves them out.
+- Why: to look at n_RE transport against stochasticity on one set of axes.
+- n_RE is read from the restarts (nothing to gather). psi_n on the nodes
+  comes from the n=0 psi and the restart's `psi_axis_t`/`psi_bnd_t`. On
+  qa3.3_g3.2/eta1e-3_adv0.1 it matches the traced start surfaces to a
+  1.5e-4 median.
+- `read_re_density` reads only the variables it uses, and now also
+  `psi_axis_t`/`psi_bnd_t` (`ReDensity.psi_n`). The RE-fluid check moved
+  from the viewer to `re_density.has_re_fluid`.
+
 ## 2026-12-02: `plot --diag lc_theta`: connection length against poloidal angle
 
 - New plot diag `lc_theta`: one `poinc_dir/LCtheta_<step>.png` per step, with
