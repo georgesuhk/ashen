@@ -26,6 +26,7 @@ __all__ = [
     "plot_theta_connection_length_map",
     "draw_nre_contours",
     "plot_lc_nre",
+    "plot_edge_connection_map",
     "NRE_CONTOUR_FRACTIONS",
 ]
 
@@ -240,11 +241,16 @@ def plot_theta_connection_length_map(
     nre: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     nre_phi: float = 0.0,
     log: bool = True,
+    prefix: str = "LCtheta",
+    label: str = "Connection Length [m]",
+    note: str | None = None,
     figsize: tuple[float, float] = (7, 5),
     dpi: int = DEFAULT_DPI,
 ) -> Path | None:
     """Draw and save one step's LCtheta figure. None (nothing written) if
-    no requested surface has cached lines.
+    no requested surface has cached lines. ``prefix``, ``label`` and
+    ``note`` (a title line) let the same layout show another per-line
+    length, e.g. the length to the grid edge (LCedgetheta).
 
     ``nre``: ``(theta, psi_n, n_RE)`` on the nodes
     (re_flux.theta_psi_field) to contour over the map; ``nre_phi`` is the
@@ -253,7 +259,7 @@ def plot_theta_connection_length_map(
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"LCtheta_{step}.png"
+    out_path = out_dir / f"{prefix}_{step}.png"
 
     with style():
         fig, ax = plt.subplots(figsize=figsize)
@@ -261,10 +267,12 @@ def plot_theta_connection_length_map(
         if pcm is None:
             plt.close(fig)
             return None
-        fig.colorbar(pcm, ax=ax, label="Connection Length [m]")
+        fig.colorbar(pcm, ax=ax, label=label)
         title = f"step {step}"
         if true_time is not None:
             title += rf", t = {true_time * 1e6:.1f} $\mu s$"
+        if note:
+            title += "\n" + note
         if nre is not None and draw_nre_contours(ax, *nre) is not None:
             title += (
                 "\n" + rf"contours: $n_{{RE}}$ at $\varphi$ = {np.degrees(nre_phi):g}$^\circ$"
@@ -339,6 +347,53 @@ def plot_lc_nre(
             "dashed: innermost surface with a field line leaving",
             fontsize=10,
         )
+        fig.tight_layout()
+        fig.savefig(out_path, dpi=dpi)
+    plt.close(fig)
+    return out_path
+
+
+def plot_edge_connection_map(
+    fraction: np.ndarray,
+    length: np.ndarray,
+    times: np.ndarray,
+    psi_n: np.ndarray,
+    out_path: Path | str,
+    *,
+    max_turns: int,
+    transit: str | None = None,
+    log: bool = True,
+    figsize: tuple[float, float] = (7, 7.5),
+    dpi: int = DEFAULT_DPI,
+) -> Path:
+    """The LCedge figure: per requested surface and time, the share of its
+    field lines that reach the edge of the grid (top) and the harmonic-mean
+    length along them to it (bottom; black where none do within
+    ``max_turns``). ``times`` in seconds; ``transit``: a title line saying
+    how long streaming would take over such lengths."""
+    import matplotlib.pyplot as plt
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    x = np.asarray(times) * 1e6
+    with style():
+        fig, (top, bottom) = plt.subplots(2, 1, figsize=figsize, sharex=True)
+        X, Y = np.meshgrid(x, psi_n)
+        cmap = plt.get_cmap("viridis").with_extremes(bad="0.85")
+        pc = top.pcolormesh(X, Y, np.ma.masked_invalid(fraction.T), cmap=cmap,
+                            vmin=0.0, vmax=1.0, shading="auto")
+        fig.colorbar(pc, ax=top, label="share reaching the grid edge")
+        top.set_ylabel(r"$\Psi_N$")
+        pcm = draw_connection_length_map(bottom, length, x, psi_n, log=log,
+                                         xlabel=r"t [$\mu s$]")
+        fig.colorbar(pcm, ax=bottom, label="length to the grid edge [m]")
+        lines = [
+            "Field lines reaching the edge of the grid",
+            f"black: none within the {max_turns} turns traced",
+        ]
+        if transit:
+            lines.append(transit)
+        top.set_title("\n".join(lines), fontsize=10)
         fig.tight_layout()
         fig.savefig(out_path, dpi=dpi)
     plt.close(fig)
