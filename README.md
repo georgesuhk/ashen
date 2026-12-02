@@ -729,6 +729,33 @@ streamline is the flow at one instant and one angle, not the path the
 plasma takes: the kink pattern itself rotates toroidally. Step through the
 restarts to see n_RE carried along.
 
+**Which term moves the runaway density.** The next section compares, at one
+step, where n_RE actually changes with where the terms of its own equation
+say it should. It reads everything from the restarts, nothing gathered.
+- **Actual ∂n_RE/∂t:** the difference of the restarts either side.
+- **E×B term:** −(1/R)∇·(R n_RE v_E), from u's n > 0 part (the kink) or
+  every n.
+- **Parallel streaming term:** as written in
+  `mod_elt_matrix_fft.f90`, with `re_adv_fact`, `vpar_re_sign`, `F0` and
+  `gamma_rel` from the log, else in_main, else JOREK's defaults (the
+  title says which).
+- **Last map:** n_RE with the E×B flow over it.
+
+The comparison is **by position**. Each map has its own scale, and each
+term's title gives its signed pattern correlation r with the actual change:
++1 means same places, same sign; −1 means same places, opposite sign. The
+terms as written can be orders of magnitude stronger than the change seen,
+so read shapes and r, not amounts. The fitted strengths are in the title,
+as a and b (1 means acting as written).
+
+Smooth large-scale changes all look alike, so the title also gives a
+**baseline**: how well the n_RE profile sliding rigidly in R and Z matches
+(|r| and the fitted velocity). A term's r means something only if it
+clearly beats that. **Average over φ** compares the n = 0 parts: radial
+transport by the kink's flow. The title says how far the fastest flow moves
+between the restarts used: if that is comparable to the structures, the
+time difference blurs them.
+
 **Setting the steps.** The "Steps to analyse (cases.toml)" section sets
 this run's `steps` in the campaign's cases.toml from a start step and a
 step size: it writes `steps = { start = <start>, step = <size> }`, the
