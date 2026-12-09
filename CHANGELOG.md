@@ -4,6 +4,13 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-09: plan output shows low diffusion as `<=1e-06`
+
+- In the `similar:` lines of a time-step plan, `Dre_par`, `Dre_num` and
+  `Dre_iso` below 1e-6 printed as `0`. The planner treats every value below
+  that floor as equal (1e-7, 1e-10 and 0 all compare as the same), and the
+  label now says `<=1e-06` instead. Only the printed text changes.
+
 ## 2026-12-09: time steps planned as a sequence, by build class
 
 - `run_jorek shotfile.py --suggest-tstep [--apply]` now plans a *sequence*

@@ -294,7 +294,8 @@ def _describe(f: dict) -> str:
     for key, name in (("log_Dre_par", "Dre_par"), ("log_Dre_num", "Dre_num"),
                       ("log_Dre_iso", "Dre_iso")):
         if key in f:
-            parts.append(f"{name} {'0' if f[key] <= math.log10(D_FLOOR) else f'{10 ** f[key]:.3g}'}")
+            # below D_FLOOR every value compares as equal: say so, not "0"
+            parts.append(f"{name} {f'<={D_FLOOR:g}' if f[key] <= math.log10(D_FLOOR) else f'{10 ** f[key]:.3g}'}")
     if "tgnum_nre" in f:
         parts.append(f"tgnum_nre {f['tgnum_nre']:g}")
     return ", ".join(parts)
