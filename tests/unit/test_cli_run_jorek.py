@@ -442,7 +442,7 @@ def test_suggest_tstep_previews_and_writes_nothing(cli_campaign, symlinks_maybe_
     assert main(["shotfile.py", "--suggest-tstep"]) == 0
 
     out = capsys.readouterr().out
-    assert "suggested: tstep = 0.03" in out and "Nothing written" in out
+    assert "tstep_n = [" in out and "Nothing written" in out
     assert (cli_campaign / "shotfile.py").read_text() == shotfile
 
 
@@ -458,12 +458,35 @@ def test_suggest_tstep_apply_sets_tstep_and_keeps_the_run_length(
     assert main(["shotfile.py", "--suggest-tstep", "--apply"]) == 0
 
     params = load_shotfile(cli_campaign / "shotfile.py")
-    (dt,) = params.tstep_n
-    (n,) = params.nstep_n
-    assert dt > 0.03 and n == math.ceil(0.03 * 3000 / dt - 1e-9)
+    assert params.tstep_n[0] > 0.03
+    length = sum(t * n for t, n in zip(params.tstep_n, params.nstep_n))
+    assert 0.03 * 3000 <= length < 0.03 * 3000 + max(params.tstep_n)
     text = (cli_campaign / "shotfile.py").read_text()
-    assert "# was tstep_n = [0.03], nstep_n = [3000] (run_jorek --suggest-tstep" in text
-    assert text.index("# was tstep_n") < text.index("tstep_n = [")
+    assert ("# tstep_n / nstep_n planned by run_jorek (--suggest-tstep --apply" in text
+            and "before: tstep_n = [0.03], nstep_n = [3000]" in text)
+    assert text.index("# tstep_n / nstep_n planned") < text.index("\ntstep_n = [")
+
+    # planning again replaces the comment rather than adding another
+    assert main(["shotfile.py", "--suggest-tstep", "--apply"]) == 0
+    assert (cli_campaign / "shotfile.py").read_text().count("planned by run_jorek") == 1
+
+
+def test_tstep_plan_plans_before_a_launch(cli_campaign, submitted, symlinks_maybe_bypassed, capsys):
+    from ashen.shotfile import load_shotfile
+
+    _with_history(cli_campaign)
+    path = cli_campaign / "shotfile.py"
+    path.write_text(path.read_text() + "tstep_plan = True\n")
+
+    assert main(["shotfile.py", "--run", "--dry-run"]) == 0
+    assert "would set tstep_n" in capsys.readouterr().out
+    assert load_shotfile(path).tstep_n == [0.03]
+
+    assert main(["shotfile.py", "--run"]) == 0
+    out = capsys.readouterr().out
+    assert "tstep_plan: " in out and "dry" not in out
+    assert load_shotfile(path).tstep_n != [0.03]
+    assert "planned by run_jorek (tstep_plan" in path.read_text()
 
 
 def test_suggest_tstep_goes_alone(cli_campaign, capsys):

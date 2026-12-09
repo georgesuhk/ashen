@@ -112,14 +112,20 @@ JOREK_LOG_HEADER = """\
 
 
 def jorek_log_text(steps, *, first_index=1, t0=None, ending=None, eta=1e-5, max_iter=200,
-                   iter_precon=40, killed_mid_step=False) -> str:
+                   iter_precon=40, killed_mid_step=False, flags=None, re=None) -> str:
     """A JOREK main-run log: header, then one block per step.
 
     ``steps``: (dt, iterations, refactorised) per step. ``t0``: the restart
     time (a ``restart time :`` line), None for a run from t = 0. ``ending``:
     "gmresfail", "nan" or "sigterm" for the abort message after the last
-    step. ``killed_mid_step``: a last banner with no solve after it."""
+    step. ``killed_mid_step``: a last banner with no solve after it.
+    ``flags``: a ``compile_flags`` line (e.g. "-qopenmp -O0 -fpp -r8").
+    ``re``: RE header values, e.g. {"Dre_par": 1.0, "tgnum_nre": 2}."""
     out = [JOREK_LOG_HEADER.format(eta=eta, max_iter=max_iter, iter_precon=iter_precon)]
+    if flags is not None:
+        out.insert(0, f"  compile_flags       : {flags}\n  compile_dir         : /src/jorek\n")
+    for name, value in (re or {}).items():
+        out.append(f" {name:<21s}=   {float(value):.4E}\n")
     if t0 is not None:
         out.append(f" *  restart time : {first_index - 1:6d} {t0:13.6f} *\n")
     previous = steps[0][0] if steps else 0.0

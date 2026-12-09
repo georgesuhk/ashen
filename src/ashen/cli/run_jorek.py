@@ -26,7 +26,8 @@ from ashen.log_archive import archive_current_log
 from ashen.scan import ScanError, apply_plan, format_value, load_scan, plan_scan, update_cases_toml
 from ashen.shotfile import ShotfileError, load_shotfile, shotfile_text_with
 from ashen.tstep_history import harvest
-from ashen.tstep_suggest import Settings, format_suggestion, suggest
+from ashen.tstep_plan import Settings, exe_build, format_plan, plan, planned_features
+from ashen.tstep_suggest import restart_time
 
 
 LEGACY_DENSITY_WARNING = (
@@ -90,10 +91,13 @@ def build_parser() -> argparse.ArgumentParser:
                              "normalised twice (rho_const = 1e18 runs at 1e16 m^-3). Only to "
                              "reproduce or continue runs prepared then.")
     stages.add_argument("--suggest-tstep", action="store_true",
-                        help="suggest the time step for this folder's next job from the "
-                             "GMRES iterations its logs (and similar runs' records) show, "
-                             "capped for accuracy; with --apply, set tstep_n and nstep_n in "
-                             "the shotfile to it, keeping the run's length. Launches nothing.")
+                        help="plan this folder's next job as a sequence of time steps "
+                             "(tstep_n / nstep_n, up to 10 stages) from the GMRES iterations "
+                             "its logs and similar runs' records show (same build class, "
+                             "nearest settings), capped for accuracy; with --apply, write "
+                             "them into the shotfile, keeping the job's length. Launches "
+                             "nothing. With tstep_plan = True in the shotfile this happens "
+                             "by itself before preparing or launching.")
     stages.add_argument("--run_eq", action="store_true", help="equilibrium, interactive")
     stages.add_argument("--run_sw", action="store_true", help="equilibrium then STARWALL")
     return parser
@@ -174,35 +178,85 @@ def _restart_keeping_inputs(args, params, site, run_dir: Path) -> int:
     return 0
 
 
-def _suggest_tstep(args, params, site, run_dir: Path) -> int:
-    """--suggest-tstep: print the suggestion; with --apply, write it."""
-    span = sum(float(t) * float(n) for t, n in zip(params.tstep_n, params.nstep_n))
-    result = suggest(run_dir, site.root,
-                     settings=Settings(safety=params.tstep_safety, accuracy=params.tstep_accuracy),
-                     span=span)
-    print(format_suggestion(result))
-    if result.dt is None:
-        return 0
-    nstep = max(1, math.ceil(span / result.dt - 1e-9))
-    if not args.apply:
-        print(f"Nothing written. Add --apply to set tstep_n = [{result.dt:g}], "
-              f"nstep_n = [{nstep}] in {args.shot_file} (the same {span:g} time units).")
-        return 0
-    path = Path(args.shot_file)
-    try:
-        text = shotfile_text_with(path.read_text(encoding="utf-8"),
-                                  {"tstep_n": [result.dt], "nstep_n": [nstep]}, source=path)
-    except (OSError, ShotfileError) as exc:
-        error(str(exc))
-        return 1
-    note = (f"# was tstep_n = {params.tstep_n}, nstep_n = {params.nstep_n} "
-            f"(run_jorek --suggest-tstep, {date.today().isoformat()})")
-    lines = text.splitlines()
+def _span(params) -> float:
+    return sum(float(t) * float(n) for t, n in zip(params.tstep_n, params.nstep_n))
+
+
+def _make_plan(params, site, run_dir: Path, *, t_now=...):
+    """The time-step plan for this folder's next job (ashen.tstep_plan)."""
+    build, flags = exe_build(site.exe / params.exe)
+    result = plan(run_dir, site.root, span=_span(params), planned=planned_features(params),
+                  build=build, onset=params.tstep_onset, t_now=t_now,
+                  settings=Settings(safety=params.tstep_safety, accuracy=params.tstep_accuracy))
+    if build is None:
+        result.notes.append(f"build class of exe {params.exe} not read: {flags}")
+    return result
+
+
+_PLAN_NOTE = re.compile(r"\s*# (was tstep_n = |tstep_n / nstep_n planned by run_jorek)")
+
+
+def _write_plan(path: Path, params, result, how: str) -> None:
+    """Set tstep_n / nstep_n in the shotfile to the plan, with one comment
+    above saying so and what they were (replacing an earlier such comment).
+    Raises OSError or ShotfileError."""
+    text = shotfile_text_with(path.read_text(encoding="utf-8"),
+                              {"tstep_n": result.tstep_n, "nstep_n": result.nstep_n},
+                              source=path)
+    lines = [line for line in text.splitlines() if not _PLAN_NOTE.match(line)]
+    note = (f"# tstep_n / nstep_n planned by run_jorek ({how}, {date.today().isoformat()}); "
+            f"before: tstep_n = {params.tstep_n}, nstep_n = {params.nstep_n}")
     at = next(i for i, line in enumerate(lines) if re.match(r"\s*tstep_n\s*=", line))
     lines.insert(at, note)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"{path}: tstep_n = [{result.dt:g}], nstep_n = [{nstep}]")
+
+
+def _suggest_tstep(args, params, site, run_dir: Path) -> int:
+    """--suggest-tstep: print the plan; with --apply, write it."""
+    result = _make_plan(params, site, run_dir)
+    print(format_plan(result))
+    if not result.stages:
+        return 0
+    if not args.apply:
+        print(f"Nothing written. Add --apply to set tstep_n = {result.tstep_n}, "
+              f"nstep_n = {result.nstep_n} in {args.shot_file}.")
+        return 0
+    path = Path(args.shot_file)
+    try:
+        _write_plan(path, params, result, "--suggest-tstep --apply")
+    except (OSError, ShotfileError) as exc:
+        error(str(exc))
+        return 1
+    print(f"{path}: tstep_n = {result.tstep_n}, nstep_n = {result.nstep_n}")
     return 0
+
+
+def _auto_plan(args, params, site, run_dir: Path, shot_file: Path):
+    """tstep_plan = True: plan before preparing or launching, write the plan
+    into the shotfile and return the shotfile read again. A dry run only
+    prints it. A plan that cannot be made leaves the shotfile as it is."""
+    if not params.tstep_plan or (
+        (args.run_eq or args.run_sw) and not (args.run or args.run_i or args.run_r)
+    ):
+        return params
+    if args.run or args.run_i:
+        t_now = None                       # a main run starts from t = 0
+    elif args.run_r:
+        t_now = restart_time(run_dir)
+    else:
+        t_now = ...                        # preparing only: as the folder stands
+    result = _make_plan(params, site, run_dir, t_now=t_now)
+    print(format_plan(result))
+    if not result.stages:
+        print("tstep_plan: no plan, the shotfile's tstep_n / nstep_n stay")
+        return params
+    if args.dry_run:
+        print(f"tstep_plan (dry run): would set tstep_n = {result.tstep_n}, "
+              f"nstep_n = {result.nstep_n}")
+        return params
+    _write_plan(shot_file, params, result, "tstep_plan")
+    print(f"tstep_plan: {shot_file}: tstep_n = {result.tstep_n}, nstep_n = {result.nstep_n}")
+    return _with_job(args, load_shotfile(shot_file), site)
 
 
 def _ensure_notebook(run_dir: Path) -> None:
@@ -248,6 +302,7 @@ def _run_scan(args) -> int:
         _ensure_notebook(run.run_dir)
         try:
             params = _with_job(args, load_shotfile(run.run_dir / "shotfile.py"), site)
+            params = _auto_plan(args, params, site, run.run_dir, run.run_dir / "shotfile.py")
             result = prepare_run(params, site, run.run_dir, run_sw=args.run_sw,
                                  legacy_density=args.legacy_density)
             print(f"  prepared {run.name}")
@@ -337,6 +392,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.suggest_tstep:
         return _suggest_tstep(args, params, site, run_dir)
+
+    try:
+        params = _auto_plan(args, params, site, run_dir, Path(args.shot_file))
+    except (OSError, ShotfileError, FileNotFoundError) as exc:
+        error(f"tstep_plan: {exc}")
+        return 1
 
     if args.keep_inputs:
         return _restart_keeping_inputs(args, params, site, run_dir)

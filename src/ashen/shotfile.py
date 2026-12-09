@@ -128,11 +128,19 @@ class ShotParams:
     #: holding site.toml. None = site.toml's tree.
     jorek_source: str | None = None
 
-    #: `run_jorek --suggest-tstep`: aim for at most this fraction of
-    #: gmres_max_iter GMRES iterations per step (ashen.tstep_suggest).
-    tstep_safety: float = 0.5
+    #: Time-step planning (ashen.tstep_plan; `run_jorek --suggest-tstep`):
+    #: aim for at most this fraction of gmres_max_iter GMRES iterations in
+    #: any one step, as the record shows them (its largest, not a typical one).
+    tstep_safety: float = 0.7
     #: and keep the time step below this over the linear growth rate.
     tstep_accuracy: float = 0.1
+    #: True: whenever run_jorek prepares this folder or launches a main run or
+    #: restart, it plans tstep_n / nstep_n from the record first (keeping the
+    #: job's length, sum(tstep_n * nstep_n)) and writes them here.
+    tstep_plan: bool = False
+    #: When the run turns nonlinear (JOREK time units), if known better than
+    #: the record: the plan puts its small steps there. None: from the record.
+    tstep_onset: float | None = None
 
     # --- required only for certain methods ---------------------------------
     rho_const: float | None = None
@@ -212,6 +220,10 @@ class ShotParams:
             raise ShotfileError(f"tstep_safety must be between 0 and 1, not {self.tstep_safety!r}")
         if not self.tstep_accuracy > 0:
             raise ShotfileError(f"tstep_accuracy must be positive, not {self.tstep_accuracy!r}")
+        if self.tstep_onset is not None and not self.tstep_onset >= 0:
+            raise ShotfileError(f"tstep_onset must be a time >= 0, not {self.tstep_onset!r}")
+        if not isinstance(self.tstep_plan, bool):
+            raise ShotfileError(f"tstep_plan must be True or False, not {self.tstep_plan!r}")
         if self.rho_method == "const" and self.rho_const is None:
             raise ShotfileError("rho_const is required when rho_method='const'")
         if self.bnd_method in ("file", "template") and self.bnd_file is None:

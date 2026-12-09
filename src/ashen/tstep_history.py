@@ -21,7 +21,7 @@ time updating preconditioner``; while it is reused, the count also reflects
 how stale it is), with the solver and physics settings the job's own log
 header gives. :func:`harvest` gathers them, with the linear growth rate
 from ``macroscopic_vars.dat``, into ``tstep_history.json.gz`` in the run
-folder: a compact index for ``ashen.tstep_suggest``, rebuilt from the logs
+folder: a compact index for ``ashen.tstep_plan``, rebuilt from the logs
 at any time. The logs stay the record.
 """
 
@@ -45,12 +45,14 @@ from ashen.log_archive import (
 
 __all__ = [
     "RECORD_FILE", "JobHistory", "RunHistory", "parse_job_log", "linear_growth",
-    "harvest", "load_history", "find_histories", "SOLVER_KEYS",
+    "harvest", "load_history", "find_histories", "SOLVER_KEYS", "build_class",
 ]
 
 RECORD_FILE = "tstep_history.json.gz"
 #: Bumped whenever parsing changes, so saved records are read again from the logs.
-_VERSION = 2
+#: 3: the build (compile_flags, compile_dir) and the RE transport settings per job,
+#: and the energy ratio at the end of macroscopic_vars.dat.
+_VERSION = 3
 
 #: Header lines of the log (mod_log_params.f90) kept per job: log name -> key.
 _HEADER_FIELDS = {
@@ -66,8 +68,13 @@ _HEADER_FIELDS = {
     "use_mumps": "use_mumps", "use_pastix": "use_pastix", "use_strumpack": "use_strumpack",
     "use_newton": "use_newton",
     "re_adv_fact": "re_adv_fact",
+    "Dre_par": "Dre_par", "Dre_iso": "Dre_iso", "Dre_num": "Dre_num",
+    "tgnum_nre": "tgnum_nre", "vpar_re_sign": "vpar_re_sign",
     "sqrt(mu0*rho0)": "sqrt_mu0_rho0",
 }
+
+#: Build lines of the header (``name : value``, the value may hold spaces).
+_BUILD_FIELDS = ("compile_flags", "compile_dir")
 
 #: Settings two jobs must share for their iteration counts to be compared:
 #: the convergence test, the restart length, the preconditioner and its
@@ -78,6 +85,8 @@ SOLVER_KEYS = ("gmres_tol", "gmres_4", "gmres_m", "iter_precon", "solver", "time
 
 _HEADER_LINE = re.compile(r"^\s*([A-Za-z_][\w ()*/]*?)\s*=\s*(\S.*?)\s*$")
 _GIT = re.compile(r"^\s*GIT revision\s*:\s*(\S.*?)\s*$")
+_BUILD_LINE = re.compile(r"^\s*(" + "|".join(_BUILD_FIELDS) + r")\s*:\s*(\S.*?)\s*$")
+_OPT_FLAG = re.compile(r"(?:^|\s)-O(\d|s|fast)?(?=\s|$)")
 _RESTART_TIME = re.compile(r"restart time :\s+(\d+)\s+(\S+)")
 _ITERATIONS = re.compile(r"Number of iterations:\s+(\d+)")
 
@@ -128,6 +137,12 @@ class JobHistory:
 
     def solver_key(self) -> tuple:
         return tuple(self.params.get(k) for k in SOLVER_KEYS)
+
+    @property
+    def build(self) -> str | None:
+        """The build class of the binary that ran this job (build_class), from
+        the compile flags its own log reports. None if the log has none."""
+        return build_class(self.params.get("compile_flags"))
 
     def failed_step(self) -> int | None:
         """Position of the step that did not converge, if the job stopped on one."""
@@ -242,6 +257,10 @@ def parse_job_log(path: Path | str, *, source: str | None = None, sha256: str = 
                 if m and "git" not in params:
                     params["git"] = m.group(1)
                     continue
+                m = _BUILD_LINE.match(line)
+                if m:
+                    params.setdefault(m.group(1), m.group(2))
+                    continue
                 m = _HEADER_LINE.match(line)
                 if m and m.group(1) in _HEADER_FIELDS:
                     key = _HEADER_FIELDS[m.group(1)]
@@ -279,6 +298,23 @@ def parse_job_log(path: Path | str, *, source: str | None = None, sha256: str = 
     )
 
 
+def build_class(flags: str | None) -> str | None:
+    """"O0" for a binary compiled without optimisation, "optimised" for any
+    other: the two classes whose iteration counts are compared apart.
+
+    In the nina-fork model600 build the n_RE element right-hand side is
+    exactly 0 when compiled with optimisation and correct at -O0
+    (Columbia/n_RE_transport, 2026-12-05), so the two solve different
+    equations and their solvers see different problems. ``flags`` is JOREK's
+    own ``compile_flags``, from a job's log or the binary; the last ``-O``
+    wins, as for the compiler, and none is the compiler's default
+    (optimised). None if ``flags`` is None."""
+    if flags is None:
+        return None
+    levels = _OPT_FLAG.findall(str(flags))
+    return "O0" if levels and levels[-1] == "0" else "optimised"
+
+
 # =============================================================================
 # The linear phase, from macroscopic_vars.dat
 # =============================================================================
@@ -293,14 +329,17 @@ NONLINEAR_ONSET = 1e-5
 def linear_growth(path: Path | str) -> dict | None:
     """The fastest linear growth rate and when the run turned nonlinear.
 
-    ``{"gamma": ..., "n": ..., "t_onset": ...}`` in JOREK units (1/t0, t0 =
+    ``{"gamma": ..., "n": ..., "t_onset": ..., "t_last": ..., "ratio_last": ...}``
+    in JOREK units (1/t0, t0 =
     sqrt(mu0 rho0)): gamma is JOREK's own amplitude growth rate
     (``magnetic_growth_rates``, 1/2 d ln E / dt) for each harmonic, its median
     over that harmonic's linear phase (LINEAR_WINDOW), the largest over n > 0
     (a harmonic driven by others, n = 2 by n = 1, grows at their sum, and
     counts too). t_onset: first time the n > 0 energy passes NONLINEAR_ONSET of
-    n = 0, None if it never has. None if the file lacks the data or no
-    harmonic has a linear phase yet."""
+    n = 0, None if it never has. t_last, ratio_last: the file's last time and
+    the n > 0 energy over n = 0 then, from which a run still linear can tell
+    how far its onset is. None if the file lacks the data or no harmonic has
+    a linear phase yet."""
     try:
         rates = _normalised(path, "magnetic_growth_rates")
         energies = _normalised(path, "magnetic_energies")
@@ -322,7 +361,8 @@ def linear_growth(path: Path | str) -> dict | None:
     total = energy[:, 1:].sum(axis=1) / energy[:, 0]
     passed = np.flatnonzero(total > NONLINEAR_ONSET)
     return {"gamma": best[0], "n": best[1],
-            "t_onset": float(te[passed[0]]) if len(passed) else None}
+            "t_onset": float(te[passed[0]]) if len(passed) else None,
+            "t_last": float(te[-1]), "ratio_last": float(total[-1])}
 
 
 def _normalised(path, quantity) -> tuple[np.ndarray, np.ndarray]:
