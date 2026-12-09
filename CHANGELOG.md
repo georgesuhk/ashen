@@ -4,6 +4,25 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-09: an easy small step no longer holds the time-step plan back
+
+- The planner trusts a record up to twice the step it ran. When several
+  similar runs disagreed at one point, the smallest value won, even when the
+  small one came from a run that just never tried a bigger step (dt 0.05 at
+  ~20 iterations "allows" only 0.1). Now the two kinds are kept apart:
+  - where the solver itself limits the step (iterations near the target, or
+    a failed step), the smallest record still binds;
+  - where only the 2x trust limit binds, the largest step any similar run
+    ran easily at that point counts.
+- A step now counts as evidence for every part of the plan's time grid it
+  covered, not only the cell where it began (a large step is no longer
+  missed by the cells it stepped over).
+- Effect on the real qa3.1_g1.6 C0 noRho plan: the linear phase went from
+  0.099 x 34975 steps to 0.96 x 3542 (to t = 3400); the stages after the
+  onset are almost unchanged.
+- Unverified: no JOREK job has yet run at a step taken over from another run
+  this way.
+
 ## 2026-12-09: plan output shows low diffusion as `<=1e-06`
 
 - In the `similar:` lines of a time-step plan, `Dre_par`, `Dre_num` and

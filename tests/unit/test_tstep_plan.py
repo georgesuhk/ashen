@@ -138,6 +138,35 @@ def test_a_new_run_gets_large_steps_while_linear_and_small_ones_after_the_onset(
     assert "tstep_n = [" in text and "build: O0" in text
 
 
+def test_a_run_that_never_tried_larger_steps_does_not_hold_the_plan_back(tmp_path):
+    # "big" ran its linear phase at dt = 1 with room to spare; "small" ran the
+    # same phase at dt = 0.05, also easily: it only shows 0.05 was never hard
+    _recorded_run(tmp_path, "big", _neighbour_logs(), growth=GROWTH)
+    easy_small = jorek_log_text([(0.05, 3, True)] * 2000, eta=1e-3, flags=O0, re=RE)
+    hard = _neighbour_logs()[1]
+    _recorded_run(tmp_path, "small", [easy_small, hard], growth=GROWTH)
+    new = _new_run(tmp_path)
+    p = plan(new, tmp_path, span=200.0, planned=_planned(), build="O0", t_now=None,
+             settings=Settings(accuracy=1.0))
+    linear = [s for s in p.stages if s.t_from < 50.0 and s.t_to > 10.0]
+    assert linear and min(s.dt for s in linear) >= 1.0
+    # where the solver struggled, the smallest record still binds
+    hard_stages = [s for s in p.stages if s.t_to > 100.0]
+    assert hard_stages and max(s.dt for s in hard_stages) <= 0.02
+
+
+def test_a_struggling_step_binds_even_when_another_run_went_easily(tmp_path):
+    # the same point: one run easy at dt = 1, the other near the cap at dt = 0.5
+    _recorded_run(tmp_path, "easy", _neighbour_logs(), growth=GROWTH)
+    tight = jorek_log_text([(0.5, 190, True)] * 200, eta=1e-3, flags=O0, re=RE)
+    _recorded_run(tmp_path, "tight", [tight, _neighbour_logs()[1]], growth=GROWTH)
+    new = _new_run(tmp_path)
+    p = plan(new, tmp_path, span=200.0, planned=_planned(), build="O0", t_now=None,
+             settings=Settings(accuracy=1.0))
+    linear = [s for s in p.stages if s.t_from < 50.0]
+    assert linear and max(s.dt for s in linear) < 0.5
+
+
 def test_runs_of_another_build_are_not_compared(tmp_path):
     _recorded_run(tmp_path, "optimised", _neighbour_logs(flags=O3), growth=GROWTH)
     new = _new_run(tmp_path)
