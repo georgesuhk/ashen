@@ -4,6 +4,45 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-09: time steps planned as a sequence, by build class
+
+- `run_jorek shotfile.py --suggest-tstep [--apply]` now plans a *sequence*
+  (`tstep_n` / `nstep_n`, up to JOREK's 10 stages): large steps while the run
+  is linear, small ones from its nonlinear onset (new module
+  `ashen.tstep_plan`). `--apply` writes the lists into the shotfile with
+  one comment above (replaced, not added to, on the next plan).
+- New shotfile key `tstep_plan = True`: preparing, `--run`, `--run_i`,
+  `--run_r` and `--scan --apply` plan first and write the plan into the
+  shotfile, so a run uses it from its first job and each restart is planned
+  again from its own record. `--dry-run` only prints it.
+- Only runs of the same **build class** are compared: `-O0` ("C0") against
+  optimised. It is read from the `compile_flags` in each job's log and, for
+  the run being planned, from the same string inside its exe (not its name).
+- Similar runs are the three nearest in equilibrium, eta, density and each
+  job's own RE settings from its log (`re_adv_fact`, `Dre_par`, `Dre_num`,
+  `Dre_iso`, `tgnum_nre`, `vpar_re_sign`), so a restart that changed
+  `Dre_par` counts with its new value. Copied logs count once.
+- Their steps are lined up with this run by nonlinear onset and growth rate
+  (see README, "Choosing the time step"). New shotfile key `tstep_onset`
+  overrides the estimated onset.
+- Less conservative than before: `tstep_safety` default 0.7 (was 0.5); the
+  accuracy cap takes this run's gamma, or the median of runs with the same
+  equilibrium, not the largest of any similar run (spurious fits such as
+  gamma = 23 capped every step near 0.004); one hard phase no longer sets
+  the step for the whole job.
+- A stage at most doubles the step before it (and the restart's last step):
+  variable-step Gears is zero-stable only below 1 + sqrt(2). Larger rises
+  ramp up in 10-step stages.
+- The time-step records keep each job's build and RE settings, and the last
+  energy ratio (record version 3). The first plan reads every run's logs
+  again, once (about ten minutes over toki's ~200 runs).
+- Removed: the single-step `tstep_suggest.suggest` (the plan replaces it).
+- Unverified: no planned sequence has been run through JOREK yet. Checked
+  read-only on toki's records: a restart of
+  `qa2.1_g2.8/eta1e-3_nina_adv1.0_compileO0_ntor5` from t = 109 is planned
+  0.02, 0.0055, 0.0034, 0.002, ..., where that run in fact needed 0.005 then
+  0.002 after failing at 0.05, 0.02 and 0.01.
+
 ## 2026-12-02: namelist_options can set array elements and derived-type components
 
 - `namelist_options = {"bcs(:)%dirichlet%nre": False}` (or `"fbnd(2:4)": 0.0`)
