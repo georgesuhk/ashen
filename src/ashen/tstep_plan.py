@@ -353,24 +353,51 @@ def _step_allows(dt: float, n: int, n_target: float, q: tuple[float, float],
     return min(lim, MAX_GROWTH * dt)
 
 
+def _untried(value: float, dt: float) -> bool:
+    """True when a step's allowance is MAX_GROWTH x the step itself: the
+    solver had room to spare and only the untried larger steps limit it."""
+    return value >= MAX_GROWTH * dt * (1.0 - 1e-9)
+
+
 @dataclass
 class _Evidence:
-    """Per grid cell, the smallest allowed step on record and what set it."""
+    """Per grid cell, what the records allow, kept as two kinds:
+
+    ``lim``: the smallest step the solver itself limits (iterations near the
+    target, or a failed step): any one such record binds.
+    ``soft``: the largest step tried with room to spare, times MAX_GROWTH:
+    a record of an easy small step says nothing against the larger step
+    another record ran easily at the same point, so the largest one counts.
+    """
     lim: np.ndarray
     why: list
+    soft: np.ndarray
+    soft_why: list
 
     @classmethod
     def empty(cls, n):
-        return cls(np.full(n, np.inf), [""] * n)
+        return cls(np.full(n, np.inf), [""] * n, np.zeros(n), [""] * n)
 
-    def add(self, cell: int, value: float, why: str) -> None:
-        if value < self.lim[cell]:
+    def add(self, cell: int, value: float, why: str, untried: bool = False) -> None:
+        if untried:
+            if value > self.soft[cell]:
+                self.soft[cell] = value
+                self.soft_why[cell] = why
+        elif value < self.lim[cell]:
             self.lim[cell] = value
             self.why[cell] = why
 
     @property
     def has(self) -> np.ndarray:
-        return np.isfinite(self.lim)
+        return np.isfinite(self.lim) | (self.soft > 0)
+
+    def resolved(self) -> tuple[np.ndarray, list]:
+        """Per cell the binding value: the smaller of the two kinds."""
+        soft = np.where(self.soft > 0, self.soft, np.inf)
+        use_soft = soft < self.lim
+        lim = np.where(use_soft, soft, self.lim)
+        why = [self.soft_why[i] if use_soft[i] else self.why[i] for i in range(len(lim))]
+        return lim, why
 
 
 def plan(run_dir: Path | str, campaign_root: Path | str | None = None, *,
@@ -620,16 +647,29 @@ def _placement(growth: dict | None, out: Plan):
     return place
 
 
+def _spanned(cell, a: float, b: float) -> range:
+    """The cells a step from a to b (this run's time line) covers: a step is
+    evidence for the whole interval it ran over, not only where it began."""
+    first = cell(a)
+    if first is None:
+        return range(0)
+    last = cell(b * (1 - 1e-12) if b > 0 else b)
+    if last is None:
+        last = N_CELLS - 1
+    return range(first, max(first, last) + 1)
+
+
 def _place(ev: _Evidence, job: JobHistory, out: Plan, place, cell, label: str) -> None:
     failed = job.failed_step()
     for i in range(len(job.iters)):
-        c = cell(place(float(job.t_start[i])))
-        if c is None:
-            continue
+        t0 = float(job.t_start[i])
         n = int(job.iters[i])
-        value = _step_allows(float(job.dt[i]), n, out.n_target, out.q, i == failed)
-        ev.add(c, value, f"{label}, {job.source}: t = {job.t_start[i]:.6g}, dt = {job.dt[i]:g}, "
-                         f"{n} iterations" + (" -- did not converge" if i == failed else ""))
+        dt = float(job.dt[i])
+        value = _step_allows(dt, n, out.n_target, out.q, i == failed)
+        why = (f"{label}, {job.source}: t = {job.t_start[i]:.6g}, dt = {job.dt[i]:g}, "
+               f"{n} iterations" + (" -- did not converge" if i == failed else ""))
+        for c in _spanned(cell, place(t0), place(t0 + dt)):
+            ev.add(c, value, why, untried=_untried(value, dt))
 
 
 def _own_evidence(ev: _Evidence, jobs, t_now, out: Plan, cell) -> None:
@@ -641,13 +681,14 @@ def _own_evidence(ev: _Evidence, jobs, t_now, out: Plan, cell) -> None:
         ahead = np.flatnonzero(job.t_start >= t_now - tol)
         failed = job.failed_step()
         for i in ahead:
-            c = cell(float(job.t_start[i]))
-            if c is None:
-                continue
+            t0 = float(job.t_start[i])
             n = int(job.iters[i])
-            ev.add(c, _step_allows(float(job.dt[i]), n, out.n_target, out.q, i == failed),
-                   f"this run, {job.source}: t = {job.t_start[i]:.6g}, dt = {job.dt[i]:g}, "
+            dt = float(job.dt[i])
+            value = _step_allows(dt, n, out.n_target, out.q, i == failed)
+            why = (f"this run, {job.source}: t = {job.t_start[i]:.6g}, dt = {job.dt[i]:g}, "
                    f"{n} iterations" + (" -- did not converge" if i == failed else ""))
+            for c in _spanned(cell, t0, t0 + dt):
+                ev.add(c, value, why, untried=_untried(value, dt))
     latest = max(jobs, key=lambda job: job.t_end if job.t0 < t_now else -math.inf)
     before = np.flatnonzero(latest.t_start < t_now - tol)[-RECENT_STEPS:]
     if len(before):
@@ -661,7 +702,8 @@ def _own_evidence(ev: _Evidence, jobs, t_now, out: Plan, cell) -> None:
         for c in range(0 if first is None else first, N_CELLS if stop is None else stop + 1):
             ev.add(c, worst[0], f"this run before the restart, {latest.source}: "
                                 f"t = {latest.t_start[i]:.6g}, dt = {latest.dt[i]:g}, "
-                                f"{latest.iters[i]} iterations")
+                                f"{latest.iters[i]} iterations",
+                   untried=_untried(worst[0], float(latest.dt[i])))
     if furthest <= t_now + tol:
         out.notes.append(f"no job of this run has gone past t = {furthest:.6g}")
     else:
@@ -670,8 +712,10 @@ def _own_evidence(ev: _Evidence, jobs, t_now, out: Plan, cell) -> None:
 
 def _combine(own: _Evidence, theirs: _Evidence, out: Plan, edges):
     """Own evidence where there is some, others' elsewhere; then the gaps."""
-    lim = np.where(own.has, own.lim, theirs.lim)
-    why = [own.why[i] if own.has[i] else theirs.why[i] for i in range(N_CELLS)]
+    own_lim, own_why = own.resolved()
+    their_lim, their_why = theirs.resolved()
+    lim = np.where(own.has, own_lim, their_lim)
+    why = [own_why[i] if own.has[i] else their_why[i] for i in range(N_CELLS)]
     has = np.isfinite(lim)
     idx = np.flatnonzero(has)
     last = idx[-1]
