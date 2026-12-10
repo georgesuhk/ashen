@@ -50,7 +50,8 @@ class ReDensity:
     #: Axisymmetric (n = 0) psi and zj on the nodes, JOREK units.
     psi: np.ndarray
     zj: np.ndarray
-    #: (n_tor, n_nodes), m^-3. Signed so that the n = 0 density is positive
+    #: (n_tor, n_nodes), m^-3. Signed so that the total n = 0 density (its
+    #: volume integral) is positive; local undershoots may stay negative
     #: (JOREK stores it with the sign of the runaways' parallel velocity).
     harmonics: np.ndarray
     n_period: int
@@ -169,12 +170,15 @@ class DensityChange:
 def node_volumes(d: ReDensity) -> np.ndarray:
     """Each node's share of the volume per radian, R dA with each triangle's
     area split equally between its three corners."""
-    t = d.triangles
-    r, z = d.R[t], d.Z[t]
+    return _node_volumes(d.R, d.Z, d.triangles)
+
+
+def _node_volumes(R: np.ndarray, Z: np.ndarray, t: np.ndarray) -> np.ndarray:
+    r, z = R[t], Z[t]
     area = 0.5 * np.abs((r[:, 1] - r[:, 0]) * (z[:, 2] - z[:, 0]) - (r[:, 2] - r[:, 0]) * (z[:, 1] - z[:, 0]))
-    out = np.zeros_like(d.R)
+    out = np.zeros_like(R)
     np.add.at(out, t.ravel(), np.repeat(area / 3.0, 3))
-    return out * d.R
+    return out * R
 
 
 def density_change(now: ReDensity, ref: ReDensity, *, n_phi: int = 32) -> DensityChange:
@@ -268,8 +272,11 @@ def read_re_density(path: Path | str) -> ReDensity:
         triangles = np.vstack([quads[:, [0, 1, 2]], quads[:, [0, 2, 3]]])
 
     harmonics = nre * np.sqrt(rho_0 / MU_0) / (ELEMENTARY_CHARGE * R)
-    n0 = harmonics[0]
-    if n0.size and n0[np.argmax(np.abs(n0))] < 0:
+    # JOREK stores n_RE with the sign of the runaways' parallel velocity.
+    # Take the sign from the total (the volume integral of n = 0), not from
+    # the largest value: in a nonlinear phase undershoots can make a local
+    # negative pocket deeper than the peak, and that must not flip the field.
+    if harmonics.shape[1] and np.sum(harmonics[0] * _node_volumes(R, Z, triangles)) < 0:
         harmonics = -harmonics
     return ReDensity(
         index=index, time=time, R=R, Z=Z, triangles=triangles,

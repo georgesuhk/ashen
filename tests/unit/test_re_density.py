@@ -21,7 +21,7 @@ N_PEAK = 5.0e16            # m^-3, on axis
 CENTRAL_DENSITY, CENTRAL_MASS = 0.01, 2.0
 
 
-def _restart(path, *, index=0, lost=0.0, sign=-1.0, n_tor=3, with_elements=True):
+def _restart(path, *, index=0, lost=0.0, sign=-1.0, n_tor=3, with_elements=True, pocket=0.0):
     """A restart on a 21 x 32 polar grid of quads around (1.5, 0): n_RE =
     N_PEAK (1 - lost) (1 - rho^2), stored JOREK's way (normalised, times
     ``sign``), with an n = 1 cos part of 1e-3 of it."""
@@ -36,6 +36,10 @@ def _restart(path, *, index=0, lost=0.0, sign=-1.0, n_tor=3, with_elements=True)
     ])
     rho_0 = CENTRAL_DENSITY * 1e20 * CENTRAL_MASS * AMU
     n_si = N_PEAK * (1 - lost) * (1 - rho.ravel() ** 2)
+    if pocket:
+        # a local undershoot near the edge (rho = 0.9, a few nodes) to
+        # -pocket times the peak: what a nonlinear phase can produce
+        n_si[node[18, 4:7].ravel()] = -pocket * N_PEAK
     stored = sign * n_si * ELEMENTARY_CHARGE * R / np.sqrt(rho_0 / MU_0)
     values = np.zeros((8, 4, n_tor, R.size))
     values[0, 0, 0] = rho.ravel() ** 2 - 1.0
@@ -69,6 +73,16 @@ def test_density_is_in_si_and_positive_whatever_sign_jorek_stored(tmp_path):
     other = read_re_density(tmp_path / "jorek00100.h5")
     np.testing.assert_allclose(other.n0, n_si, rtol=1e-12, atol=1.0)
     assert other.time == pytest.approx(100 * 2.0e-9) and other.ipre_tot == pytest.approx(4.2e5)
+
+
+@pytest.mark.parametrize("sign", [-1.0, +1.0])
+def test_a_negative_pocket_deeper_than_the_peak_does_not_flip_the_density(tmp_path, sign):
+    # qa3.1_g1.8, t = 388: n_RE undershot to -0.18 against a peak of +0.18
+    # and the old rule (sign of the largest value) negated the whole field
+    n_si = _restart(tmp_path / "jorek00000.h5", sign=sign, pocket=1.6)
+    d = read_re_density(tmp_path / "jorek00000.h5")
+    np.testing.assert_allclose(d.n0, n_si, rtol=1e-12, atol=1.0)
+    assert d.n0.max() == pytest.approx(N_PEAK) and d.n0.min() == pytest.approx(-1.6 * N_PEAK)
 
 
 def test_harmonics_follow_jorek_s_toroidal_basis(tmp_path):
