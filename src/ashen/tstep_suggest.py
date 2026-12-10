@@ -21,15 +21,17 @@ Everything is in JOREK time units (t0 = sqrt(mu0 rho0)).
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 from ashen.namelist import NamelistError, effective_fields, normalise_key
-from ashen.tstep_history import SOLVER_KEYS, JobHistory
+from ashen.tstep_history import SOLVER_KEYS, JobHistory, auto_families, format_families
 
-__all__ = ["Pair", "find_pairs", "exponent_range", "planned_settings", "restart_time"]
+__all__ = ["Pair", "find_pairs", "exponent_range", "planned_settings", "mode_families",
+           "restart_time"]
 
 #: q (N ~ dt^q) assumed with no same-time pairs to measure it from.
 Q_ASSUMED = (1.0, 3.0)
@@ -131,14 +133,26 @@ def _comparable(jobs: list[JobHistory], planned: dict) -> tuple[list[JobHistory]
     not compared."""
     keep, notes = [], []
     for job in jobs:
-        differ = [f"{k} {job.params.get(k)!r} vs {planned[k]!r}" for k in SOLVER_KEYS
-                  if planned.get(k) is not None and job.params.get(k) is not None
-                  and not _equal(job.params.get(k), planned[k])]
+        differ = [f"{k} {job.params.get(k)!r} vs {_planned_value(planned, k, job)!r}"
+                  for k in SOLVER_KEYS
+                  if _planned_value(planned, k, job) is not None and job.params.get(k) is not None
+                  and not _equal(job.params.get(k), _planned_value(planned, k, job))]
         if differ:
             notes.append(f"{job.source} left out, solver settings differ: {', '.join(differ)}")
         else:
             keep.append(job)
     return keep, notes
+
+
+def _planned_value(planned: dict, key: str, job: JobHistory):
+    """The planned setting ``key`` in the form the job's log gives it. The
+    default mode families ("auto") depend on n_tor, taken from the job:
+    a job with another n_tor differs in n_tor anyway."""
+    value = planned.get(key)
+    if key == "pc_families" and value == "auto":
+        n_tor = job.params.get("n_tor")
+        return auto_families(int(n_tor)) if isinstance(n_tor, (int, float)) else None
+    return value
 
 
 def _equal(a, b) -> bool:
@@ -147,14 +161,21 @@ def _equal(a, b) -> bool:
     return str(a).strip().lower() == str(b).strip().lower()
 
 
-def planned_settings(run_dir: Path, *, restart: bool) -> dict:
+def planned_settings(run_dir: Path, *, restart: bool, options: dict | None = None) -> dict:
     """The solver settings the next job will run with, from in_main_r (a
-    restart) or in_main, for what they give."""
+    restart) or in_main, for what they give. ``options``: the shotfile's
+    namelist_options, which preparing the folder writes over them (a plan
+    is made before the folder is prepared again)."""
     path = run_dir / ("in_main_r" if restart else "in_main")
     try:
         fields = effective_fields(path)
     except (OSError, NamelistError):
-        return {}
+        if not options:
+            return {}
+        fields = {}
+    for key, value in (options or {}).items():
+        if isinstance(key, str):
+            fields[normalise_key(key)] = value
     names = {"gmres_tol": "gmres_tol", "gmres_4": "gmres_4", "gmres_m": "gmres_m",
              "iter_precon": "iter_precon", "time_evol_scheme": "time_evol_scheme",
              "n_radial": "n_radial", "n_pol": "n_pol", "gmres_max_iter": "gmres_max_iter"}
@@ -166,7 +187,57 @@ def planned_settings(run_dir: Path, *, restart: bool) -> dict:
         planned["solver"] = "mumps"
     elif fields.get("use_pastix") is True:
         planned["solver"] = "pastix"
+    families = mode_families(fields)
+    if families is not None:
+        planned["pc_families"] = families
     return planned
+
+
+_FAMILY_KEY = re.compile(r"^mode_families_modes\((\d+),(\d*)(?::(\d*))?\)$")
+_COUNT_KEY = re.compile(r"^modes_per_family\((\d+)\)$")
+
+
+def _as_list(value) -> list:
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def mode_families(fields: dict) -> str | None:
+    """The preconditioner's mode families the namelist fields (normalised
+    keys) set: "auto" for JOREK's default (autodistribute_modes, which
+    preset_parameters.f90 turns on), else the layout ("1,2,3,4,5" for one
+    family of five; see tstep_history.format_families). None where the
+    families are set in a form not read here, as whole arrays: then they are
+    not compared."""
+    if fields.get("autodistribute_modes") is not False:
+        return "auto"
+    n_families = fields.get("n_mode_families")
+    if not isinstance(n_families, int) or n_families < 1:
+        return None
+    counts: dict[int, int] = {}
+    if "modes_per_family" in fields:
+        counts = {i + 1: c for i, c in enumerate(_as_list(fields["modes_per_family"]))}
+    modes: dict[int, dict[int, int]] = {}
+    for key, value in fields.items():
+        m = _COUNT_KEY.match(key)
+        if m:
+            counts[int(m.group(1))] = value
+            continue
+        m = _FAMILY_KEY.match(key)
+        if m:
+            first = int(m.group(2)) if m.group(2) else 1
+            for j, mode in enumerate(_as_list(value)):
+                modes.setdefault(int(m.group(1)), {})[first + j] = mode
+    families = []
+    for i in range(1, n_families + 1):
+        have = modes.get(i, {})
+        count = counts.get(i, len(have))
+        if not isinstance(count, int) or count < 1 or any(j not in have for j in range(1, count + 1)):
+            return None
+        families.append([have[j] for j in range(1, count + 1)])
+    try:
+        return format_families(families)
+    except (TypeError, ValueError):
+        return None
 
 
 def restart_time(run_dir: Path) -> float | None:

@@ -187,6 +187,7 @@ def _make_plan(params, site, run_dir: Path, *, t_now=...):
     build, flags = exe_build(site.exe / params.exe)
     result = plan(run_dir, site.root, span=_span(params), planned=planned_features(params),
                   build=build, onset=params.tstep_onset, t_now=t_now,
+                  options=params.namelist_options,
                   settings=Settings(safety=params.tstep_safety, accuracy=params.tstep_accuracy))
     if build is None:
         result.notes.append(f"build class of exe {params.exe} not read: {flags}")

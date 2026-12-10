@@ -111,8 +111,23 @@ JOREK_LOG_HEADER = """\
 """
 
 
+def _wrapped(values) -> str:
+    rows = [values[i:i + 3] for i in range(0, len(values), 3)]
+    return "\n".join("".join(f"{v:12d}" for v in row) for row in rows)
+
+
+def _family_lines(families) -> str:
+    out = [" Initializing preconditioner\n"]
+    for i, _ in enumerate(families, 1):
+        out.append(f"  mode_family_id: {i:4d} MPI ranks: {_wrapped(list(range(2 * i - 2, 2 * i)))}\n")
+    for i, family in enumerate(families, 1):
+        out.append(f"  mode_family_id: {i:4d} weight:   1.00 modes:{_wrapped(list(family))}\n")
+    return "".join(out)
+
+
 def jorek_log_text(steps, *, first_index=1, t0=None, ending=None, eta=1e-5, max_iter=200,
-                   iter_precon=40, killed_mid_step=False, flags=None, re=None) -> str:
+                   iter_precon=40, killed_mid_step=False, flags=None, re=None,
+                   families=None) -> str:
     """A JOREK main-run log: header, then one block per step.
 
     ``steps``: (dt, iterations, refactorised) per step. ``t0``: the restart
@@ -120,7 +135,10 @@ def jorek_log_text(steps, *, first_index=1, t0=None, ending=None, eta=1e-5, max_
     "gmresfail", "nan" or "sigterm" for the abort message after the last
     step. ``killed_mid_step``: a last banner with no solve after it.
     ``flags``: a ``compile_flags`` line (e.g. "-qopenmp -O0 -fpp -r8").
-    ``re``: RE header values, e.g. {"Dre_par": 1.0, "tgnum_nre": 2}."""
+    ``re``: RE header values, e.g. {"Dre_par": 1.0, "tgnum_nre": 2}.
+    ``families``: the preconditioner's mode families, e.g. [[1], [2, 3]],
+    listed as initialize_preconditioner does in the first step, wrapping
+    after three values."""
     out = [JOREK_LOG_HEADER.format(eta=eta, max_iter=max_iter, iter_precon=iter_precon)]
     if flags is not None:
         out.insert(0, f"  compile_flags       : {flags}\n  compile_dir         : /src/jorek\n")
@@ -135,6 +153,8 @@ def jorek_log_text(steps, *, first_index=1, t0=None, ending=None, eta=1e-5, max_
         out.append(" Solving MHD system using iterative solver\n")
         if refactor:
             out.append(" Elapsed time updating preconditioner (s):  0.27\n")
+        if k == 0 and families is not None:     # set up in the first step's solve
+            out.append(_family_lines(families))
         out.append(f"{'Number of iterations: ':>32s}{iters:5d}\n")
         previous = dt
     if killed_mid_step:

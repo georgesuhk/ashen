@@ -285,3 +285,28 @@ def test_the_planned_cap_sets_the_target(tmp_path):
     run = _restart_run(tmp_path, jorek_log_text([(0.2, 5, True)] * 20, flags=O0), max_iter=400)
     p = plan(run, span=4.0, t_now=1.0, settings=Settings(safety=0.5))
     assert p.n_target == 200 and p.max_iter == 400
+
+
+# --- the preconditioner's mode families -----------------------------------------------
+
+COUPLED = {"autodistribute_modes": False, "n_mode_families": 1, "modes_per_family(1)": 5,
+           "mode_families_modes(1,1:5)": [1, 2, 3, 4, 5]}
+
+
+def test_a_coupled_preconditioner_plan_leaves_out_jobs_with_the_default_families(tmp_path):
+    # the folder's in_main is the default; the shotfile's options, which
+    # preparing the folder will write, ask for one family of all five
+    run = _restart_run(tmp_path, jorek_log_text([(0.2, 5, True)] * 20, flags=O0,
+                                                families=[[1], [2, 3], [4, 5]]))
+    p = plan(run, span=4.0, t_now=1.0, options=COUPLED)
+    assert not p.stages
+    assert any("pc_families '1|2,3|4,5' vs '1,2,3,4,5'" in note for note in p.notes)
+    assert plan(run, span=4.0, t_now=1.0).stages          # the default plan keeps them
+
+
+def test_a_default_plan_leaves_out_jobs_with_coupled_families(tmp_path):
+    run = _restart_run(tmp_path, jorek_log_text([(0.2, 5, True)] * 20, flags=O0,
+                                                families=[[1, 2, 3, 4, 5]]))
+    p = plan(run, span=4.0, t_now=1.0)
+    assert not p.stages and any("pc_families" in note for note in p.notes)
+    assert plan(run, span=4.0, t_now=1.0, options=COUPLED).stages
