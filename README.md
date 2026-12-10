@@ -511,9 +511,19 @@ taken 200.
   for the run being planned, from the same string inside the exe it will
   run. Never from the exe's name.
 - *The same solver settings and grid*: `gmres_tol`, `gmres_4`, `gmres_m`,
-  `iter_precon`, solver library, scheme, `n_tor`, `n_plane`, grid, as the
-  folder's `in_main_r` (or `in_main`). A raised `gmres_max_iter` only moves
-  the target.
+  `iter_precon`, solver library, scheme, `n_tor`, `n_plane`, grid, and the
+  preconditioner's mode families, as the folder's `in_main_r` (or `in_main`)
+  with the shotfile's `namelist_options` over it. A raised `gmres_max_iter`
+  only moves the target.
+- *The mode families* are read from each job's log (JOREK lists them when it
+  sets up the preconditioner). The default (`autodistribute_modes`) puts each
+  toroidal mode number in a family of its own; one family holding every
+  harmonic (`autodistribute_modes = False`, `n_mode_families = 1`,
+  `modes_per_family(1)` and `mode_families_modes(1,1:...)`) lets the
+  preconditioner carry the coupling between harmonics, so a nonlinear step
+  takes a fraction of the iterations. The two are planned only from their
+  own kind of job: a run that switches has little on record at first, and
+  the plans improve as its jobs add to it.
 - Of those, the three *nearest* in parameters: qa, g (or l_i), eta,
   density, and each job's own RE settings as its log reports them
   (`re_adv_fact`, `Dre_par`, `Dre_num`, `Dre_iso`, `tgnum_nre`,

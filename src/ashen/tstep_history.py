@@ -46,13 +46,15 @@ from ashen.log_archive import (
 __all__ = [
     "RECORD_FILE", "JobHistory", "RunHistory", "parse_job_log", "linear_growth",
     "harvest", "load_history", "find_histories", "SOLVER_KEYS", "build_class",
+    "auto_families",
 ]
 
 RECORD_FILE = "tstep_history.json.gz"
 #: Bumped whenever parsing changes, so saved records are read again from the logs.
 #: 3: the build (compile_flags, compile_dir) and the RE transport settings per job,
 #: and the energy ratio at the end of macroscopic_vars.dat.
-_VERSION = 3
+#: 4: the preconditioner's mode families per job (pc_families).
+_VERSION = 4
 
 #: Header lines of the log (mod_log_params.f90) kept per job: log name -> key.
 _HEADER_FIELDS = {
@@ -79,9 +81,12 @@ _BUILD_FIELDS = ("compile_flags", "compile_dir")
 #: Settings two jobs must share for their iteration counts to be compared:
 #: the convergence test, the restart length, the preconditioner and its
 #: reuse rule, and the problem's size. gmres_max_iter is not among them --
-#: it only moves the cap.
+#: it only moves the cap. pc_families is the preconditioner's grouping of
+#: the toroidal harmonics: with all of them in one family the preconditioner
+#: carries the coupling GMRES otherwise has to supply, and a nonlinear step
+#: takes a fraction of the iterations, so counts from the two do not compare.
 SOLVER_KEYS = ("gmres_tol", "gmres_4", "gmres_m", "iter_precon", "solver", "time_evol_scheme",
-               "n_tor", "n_plane", "n_radial", "n_pol")
+               "n_tor", "n_plane", "n_radial", "n_pol", "pc_families")
 
 _HEADER_LINE = re.compile(r"^\s*([A-Za-z_][\w ()*/]*?)\s*=\s*(\S.*?)\s*$")
 _GIT = re.compile(r"^\s*GIT revision\s*:\s*(\S.*?)\s*$")
@@ -89,6 +94,24 @@ _BUILD_LINE = re.compile(r"^\s*(" + "|".join(_BUILD_FIELDS) + r")\s*:\s*(\S.*?)\
 _OPT_FLAG = re.compile(r"(?:^|\s)-O(\d|s|fast)?(?=\s|$)")
 _RESTART_TIME = re.compile(r"restart time :\s+(\d+)\s+(\S+)")
 _ITERATIONS = re.compile(r"Number of iterations:\s+(\d+)")
+#: initialize_preconditioner's list of the families' harmonics, printed list-
+#: directed, so a long list wraps onto lines of bare integers.
+_FAMILY_MODES = re.compile(r"mode_family_id:\s*(\d+)\s+weight:\s*\S+\s+modes:(.*)$")
+_INTEGERS = re.compile(r"^\s*-?\d+(?:\s+-?\d+)*\s*$")
+
+
+def format_families(families) -> str:
+    """A mode-family layout as one string, families in order: "1|2,3|4,5"."""
+    return "|".join(",".join(str(int(m)) for m in family) for family in families)
+
+
+def auto_families(n_tor: int) -> str:
+    """The layout JOREK's default (autodistribute_modes = .true.) gives:
+    (n_tor + 1) / 2 families, harmonic 1 (n = 0) alone and then each n's
+    cosine and sine together (solvers/mod_preconditioner.f90 distribute_modes)."""
+    n_families = (int(n_tor) + 1) // 2
+    return format_families([[1]] + [[2 * (i - 1), 2 * (i - 1) + 1]
+                                    for i in range(2, n_families + 1)])
 
 
 def _value(text: str):
@@ -232,6 +255,9 @@ def parse_job_log(path: Path | str, *, source: str | None = None, sha256: str = 
     in_header = True
     last_banner: tuple | None = None
     ending = None
+    families: list[list[int]] = []   # the preconditioner's, as first listed (in the first step)
+    family: list[int] | None = None  # the one a wrapped line continues
+    listed = False                   # the listing is over: a later one is not read
     with open_log(path) as f:
         for line in f:
             if "time step :" in line:
@@ -247,6 +273,21 @@ def parse_job_log(path: Path | str, *, source: str | None = None, sha256: str = 
                         rows.append(pending)
                     pending = [banner[2], float(m.group(4)), -1, False]
                     continue
+            if not listed:
+                if "mode_family_id:" in line:
+                    m = _FAMILY_MODES.search(line)
+                    if m and int(m.group(1)) == len(families) + 1:
+                        family = [int(x) for x in m.group(2).split()]
+                        families.append(family)
+                    else:
+                        listed = bool(m)    # listed again from family 1: keep the first
+                        family = None
+                    continue
+                if family is not None:
+                    if _INTEGERS.match(line):
+                        family.extend(int(x) for x in line.split())
+                        continue
+                    family, listed = None, True
             if in_header:
                 if "restart time :" in line:
                     m = _RESTART_TIME.search(line)
@@ -285,6 +326,8 @@ def parse_job_log(path: Path | str, *, source: str | None = None, sha256: str = 
                     ending = "sigterm"
     if pending is not None and pending[2] >= 0:
         rows.append(pending)
+    if families:
+        params["pc_families"] = format_families(families)
     if ending is None and "spliced_after" not in params:
         ending = outcome            # e.g. walltime, from SLURM's .err
     params["solver"] = ("strumpack" if params.get("use_strumpack") else

@@ -79,3 +79,41 @@ def test_round_down_two_figures():
 
 
 # --- whole suggestions from a run folder -----------------------------------------
+
+
+# --- the preconditioner's mode families -----------------------------------------------
+
+
+def test_the_planned_mode_families_default_to_jorek_s_automatic_layout():
+    from ashen.tstep_suggest import mode_families
+    assert mode_families({}) == "auto"
+    assert mode_families({"autodistribute_modes": True, "n_mode_families": 1}) == "auto"
+
+
+@pytest.mark.parametrize("fields", [
+    # as the shotfile's namelist_options give them (normalised keys)
+    {"autodistribute_modes": False, "n_mode_families": 1, "modes_per_family(1)": 5,
+     "mode_families_modes(1,1:5)": [1, 2, 3, 4, 5]},
+    # as in_main gives them
+    {"autodistribute_modes": False, "n_mode_families": 1, "modes_per_family(1)": 5,
+     "mode_families_modes(1,1:5)": (1, 2, 3, 4, 5)},
+    {"autodistribute_modes": False, "n_mode_families": 1, "modes_per_family": 5,
+     "mode_families_modes(1,:)": (1, 2, 3, 4, 5)},
+])
+def test_the_planned_mode_families_from_the_namelist(fields):
+    from ashen.tstep_suggest import mode_families
+    assert mode_families(fields) == "1,2,3,4,5"
+
+
+def test_two_explicit_families_and_ones_not_read():
+    from ashen.tstep_suggest import mode_families
+    two = {"autodistribute_modes": False, "n_mode_families": 2,
+           "modes_per_family": (1, 4), "mode_families_modes(1,1)": 1,
+           "mode_families_modes(2,1:4)": (2, 3, 4, 5)}
+    assert mode_families(two) == "1|2,3,4,5"
+    # a whole-array assignment is not read: the families are then not compared
+    assert mode_families({"autodistribute_modes": False, "n_mode_families": 1,
+                          "mode_families_modes": (1, 2, 3)}) is None
+    # fewer modes given than modes_per_family asks for
+    assert mode_families({"autodistribute_modes": False, "n_mode_families": 1,
+                          "modes_per_family(1)": 5, "mode_families_modes(1,1:3)": (1, 2, 3)}) is None

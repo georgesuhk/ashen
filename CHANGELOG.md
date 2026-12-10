@@ -4,6 +4,30 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-10: the time-step plan tells the preconditioner's mode families apart
+
+- A coupled preconditioner (all toroidal harmonics in one family) cuts the
+  GMRES iterations of a nonlinear step several-fold, so iteration counts from
+  it do not compare with the default preconditioner's (one family per mode
+  number). The planner now compares jobs only with the same mode families,
+  like the other solver settings. Otherwise a coupled run's easy steps would
+  have made steps look easy for default-preconditioner runs.
+- Each job's families come from its own log: JOREK lists them when it sets
+  up the preconditioner, in the first step. The planned job's come from
+  `in_main` / `in_main_r`; the default when `autodistribute_modes` is not
+  set to False.
+- Plans now take the shotfile's `namelist_options` over the folder's
+  namelist. A setting changed in the shotfile (the families, `gmres_m`, ...)
+  counts in the plan made before the folder is prepared again.
+- The record version is now 4: the first plan after deploying re-reads
+  every run's logs (about 10 min on toki).
+- To use the coupled preconditioner for an ntor5 run, put in
+  `namelist_options`: `"autodistribute_modes": False, "n_mode_families": 1,
+  "modes_per_family(1)": 5, "mode_families_modes(1,1:5)": [1, 2, 3, 4, 5]`.
+- Few coupled-preconditioner jobs are on record yet (the four t = 110 solver
+  tests in qa2.1_g2.8), so plans for coupled runs have little to go on at
+  first. They get better as those runs add jobs.
+
 ## 2026-12-09: an easy small step no longer holds the time-step plan back
 
 - The planner trusts a record up to twice the step it ran. When several

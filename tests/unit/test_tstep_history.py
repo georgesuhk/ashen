@@ -173,3 +173,29 @@ def test_a_job_whose_log_is_gone_stays_in_the_record(tmp_path):
 def test_nothing_to_record_writes_nothing(tmp_path):
     harvest(tmp_path)
     assert not (tmp_path / RECORD_FILE).exists()
+
+
+# --- the preconditioner's mode families ----------------------------------------------
+
+
+@pytest.mark.parametrize("families, expected", [
+    ([[1, 2, 3, 4, 5]], "1,2,3,4,5"),          # wraps onto a line of bare integers
+    ([[1], [2, 3], [4, 5]], "1|2,3|4,5"),
+])
+def test_the_mode_families_come_from_the_jobs_own_log(tmp_path, families, expected):
+    path = tmp_path / "log"
+    path.write_text(jorek_log_text([(1.0, 2, True)], families=families))
+    assert parse_job_log(path).params["pc_families"] == expected
+
+
+def test_a_log_without_mode_families_has_none(tmp_path):
+    path = tmp_path / "log"
+    path.write_text(jorek_log_text([(1.0, 2, True)]))
+    assert "pc_families" not in parse_job_log(path).params
+
+
+def test_the_default_layout_is_harmonic_one_alone_then_pairs():
+    from ashen.tstep_history import auto_families
+    assert auto_families(5) == "1|2,3|4,5"
+    assert auto_families(1) == "1"
+    assert auto_families(11) == "1|2,3|4,5|6,7|8,9|10,11"

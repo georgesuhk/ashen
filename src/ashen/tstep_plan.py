@@ -26,7 +26,8 @@ another run's steps are placed on this run's time line by their phase:
   slower-growing run spends longer in each phase.
 
 **Whose steps.** Only jobs whose counts compare: the same solver settings
-and grid (``tstep_history.SOLVER_KEYS``), the same with_refluid, and the
+and grid (``tstep_history.SOLVER_KEYS``, the preconditioner's mode families
+among them), the same with_refluid, and the
 same build class (``tstep_history.build_class``: -O0 against optimised,
 from the compile flags JOREK writes in each log and carries in the binary).
 Of those, the NEIGHBOURS tracks nearest in the run's parameters (equilibrium,
@@ -404,7 +405,7 @@ def plan(run_dir: Path | str, campaign_root: Path | str | None = None, *,
          span: float, planned: dict | None = None, build: str | None = None,
          settings: Settings = Settings(), t_now: float | None = ...,
          onset: float | None = None, last_dt: float | None = None,
-         write_records: bool = True) -> Plan:
+         write_records: bool = True, options: dict | None = None) -> Plan:
     """Plan the next job's time steps in ``run_dir``.
 
     ``span``: how long the job is to run (JOREK time units). ``planned``: its
@@ -416,14 +417,16 @@ def plan(run_dir: Path | str, campaign_root: Path | str | None = None, *,
     than the record (shotfile tstep_onset). ``campaign_root``: where other
     runs' records are (default: none). ``write_records``: update this run's
     record, and other runs' records from an older ashen; False reads their
-    logs without writing."""
+    logs without writing. ``options``: the shotfile's namelist_options,
+    over the folder's namelist (planned_settings): the solver settings a
+    plan compares jobs by are those the job will run with."""
     run_dir = Path(run_dir).resolve()
     if t_now is ...:
         t_now = restart_time(run_dir)
     restart = t_now is not None
     t_start = float(t_now) if restart else 0.0
     history = harvest(run_dir, write=write_records)
-    solver = planned_settings(run_dir, restart=restart)
+    solver = planned_settings(run_dir, restart=restart, options=options)
     own_jobs, notes = _comparable(history.jobs, solver)
     if build is None and own_jobs:
         build = next((job.build for job in reversed(own_jobs) if job.build), None)
