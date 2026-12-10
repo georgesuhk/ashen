@@ -4,6 +4,23 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-10: n_RE keeps its sign through undershoots
+
+- `read_re_density` turns n_RE positive, because JOREK stores it with the
+  sign of the runaways' parallel velocity. It used to take that sign from the
+  largest n = 0 value. In a nonlinear phase n_RE can undershoot into a
+  negative pocket deeper than the peak. Then the whole field was negated: the
+  profile looked mirrored and the inventory came out negative. In
+  qa3.1_g1.8 tgnumnre2_dnum1e-8 at t = 388 and 390, n_RE ran from −0.18 to
+  +0.18 (normalised) and was read as −4e16 m^-3 on axis.
+- The sign now comes from the volume integral of n = 0, i.e. the total number
+  of runaways, which is positive. Negative pockets stay negative in the maps
+  and profiles, where they show the undershoot.
+- It applies everywhere n_RE is read from restarts: the case viewer's n_RE
+  view, `density_change`, and the compare_runs `nre_gather.py` figures.
+  Figures made before this entry, from a phase with undershoots, may be
+  mirrored. Make them again.
+
 ## 2026-12-10: the time-step plan tells the preconditioner's mode families apart
 
 - A coupled preconditioner (all toroidal harmonics in one family) cuts the
