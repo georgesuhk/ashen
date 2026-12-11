@@ -99,6 +99,12 @@ class ShotParams:
     #: Fields to set in input_starwall's namelist /params/ or /params_wall/.
     #: Validated against STARWALL's own source -- see runner._validate_starwall_options.
     starwall_options: dict = field(default_factory=dict)
+    #: Jobscript (a file in site.toml's jobscripts folder) for STARWALL under
+    #: --run_sw: it is then submitted as a batch job, and the response
+    #: archived afterwards with --archive_sw. None = STARWALL runs in the
+    #: foreground and is archived at once, as before. The jobscript takes
+    #: the input file as an argument (like jobscripts/jobscript_starwall).
+    starwall_jobscript: str | None = None
 
     #: Machine suffix for CASTOR3D filenames (xn_fpol_stor0_<suffix>, etc).
     #: Old code hardcoded "DIIID" into 5 filenames across run_jorek_util.py;

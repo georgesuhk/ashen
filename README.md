@@ -207,9 +207,18 @@ bnd_file   = "boundary1.dat"
   is a different domain and gets its own file.
 - `qa` and `g` are not needed in the shotfile. The batch job is named
   `<boundary>_<eta>`.
-- The name does not record the wall or the grid. After changing
-  `input_starwall`, `n_pol`, `R_geo` or `Z_geo`, or the contents of the
-  boundary file, run `--run_sw` again: JOREK checks only the number of
+- **`n_pol` is in the name** unless it is 60 (every response made before
+  2026-12-10): `starwall-response_boundary1_ext1.2_npol90.dat`. A run with
+  `"n_pol": 90` in `namelist_options` looks for that file, and preparing
+  refuses a response whose header has another number of boundary elements.
+  To make one, prepare a folder with that `n_pol` and run `--run_sw`; with
+  `starwall_jobscript = "1node_starwall_2h"` (or `_23h`) STARWALL is
+  submitted as a batch job, and `run_jorek shotfile.py --archive_sw`
+  archives it after the job ends. That checks that `log_sw` finished and
+  N_bnd = n_pol, never replaces an archived response, and links it back.
+- The name does not record the wall. After changing `input_starwall`,
+  `R_geo` or `Z_geo`, or the contents of the boundary file, move the old
+  response aside and run `--run_sw` again: JOREK checks only the number of
   boundary elements when it reads a response, so an out-of-date one is
   used without complaint.
 - An existing run's `original_bnd.dat` is a ready-made boundary file for

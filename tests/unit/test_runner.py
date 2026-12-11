@@ -651,10 +651,16 @@ def test_submit_restart_targets_in_main_r(synthetic_campaign, tmp_path):
     assert "in_main_r" in command
 
 
+def _drop_fixture_response(template_dir, params):
+    (template_dir / "symlink" / "starwall"
+     / f"starwall-response_qa{params.qa:.1f}_g{params.g:.3f}.dat").unlink()
+
+
 def test_submit_starwall_equilibrium_uses_log_eq_not_log(synthetic_campaign, tmp_path):
     """Fix for bug #3: the old code clobbered the main run's log here."""
     site, template_dir, params = synthetic_campaign
     result = prepare_run(params, site, tmp_path / "rundir", dry_run=True)
+    _drop_fixture_response(template_dir, params)  # an archive is never replaced
 
     commands = submit_starwall(result.paths, site, params, dry_run=True)
 
@@ -666,6 +672,7 @@ def test_submit_starwall_equilibrium_uses_log_eq_not_log(synthetic_campaign, tmp
 def test_submit_starwall_second_stage_runs_starwall_binary(synthetic_campaign, tmp_path):
     site, template_dir, params = synthetic_campaign
     result = prepare_run(params, site, tmp_path / "rundir", dry_run=True)
+    _drop_fixture_response(template_dir, params)  # an archive is never replaced
 
     commands = submit_starwall(result.paths, site, params, dry_run=True)
 
@@ -679,6 +686,7 @@ def test_submit_starwall_both_stages_use_interactive_prelude(synthetic_campaign,
     STARWALL stage previously used batch_prelude by mistake."""
     site, template_dir, params = synthetic_campaign
     result = prepare_run(params, site, tmp_path / "rundir", dry_run=True)
+    _drop_fixture_response(template_dir, params)  # an archive is never replaced
 
     commands = submit_starwall(result.paths, site, params, dry_run=True)
 
@@ -708,6 +716,8 @@ def test_submit_starwall_eq_stage_does_not_check_exit_status(
     run_dir = tmp_path / "rundir"
     result = prepare_run(params, site, run_dir, dry_run=False, run_sw=True)
     (run_dir / "starwall-response.dat").write_text("computed response\n")
+    (template_dir / "symlink" / "starwall"
+     / f"starwall-response_qa{params.qa:.1f}_g{params.g:.3f}.dat").unlink()  # never replaced
 
     submit_starwall(result.paths, site, params, dry_run=False)
 
@@ -734,6 +744,10 @@ def test_submit_starwall_archives_the_response(synthetic_campaign, tmp_path, sym
     run_dir = tmp_path / "rundir"
     result = prepare_run(params, site, run_dir, dry_run=False, run_sw=True)
     (run_dir / "starwall-response.dat").write_text("computed response\n")
+    # an archived response is never replaced (other runs link to it), so
+    # take the fixture's one away first
+    (template_dir / "symlink" / "starwall"
+     / f"starwall-response_qa{params.qa:.1f}_g{params.g:.3f}.dat").unlink()
 
     submit_starwall(result.paths, site, params, dry_run=False)
 

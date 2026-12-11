@@ -73,6 +73,9 @@ __all__ = [
     "restart_density_change",
     "submit_restart",
     "submit_starwall",
+    "archive_starwall",
+    "run_n_pol",
+    "response_n_bnd",
 ]
 
 #: Points in the downsampled plasma boundary written to in_eq/in_bnd.
@@ -212,7 +215,25 @@ def _case_label(params: ShotParams) -> str:
     return f"qa{params.qa:.1f}_g{params.g:.3f}"
 
 
-def starwall_response_name(params: ShotParams) -> str:
+#: n_pol of every STARWALL response archived before n_pol entered the name
+#: (2026-12-10; all of them have n_bnd = 60 in their header). A response for
+#: this n_pol keeps the old name, so existing runs' symlinks stay valid.
+LEGACY_RESPONSE_N_POL = 60
+
+
+def run_n_pol(params: ShotParams, site: Site) -> int | None:
+    """n_pol the run's grid will have: namelist_options, else the template's
+    in_main. None when neither says (it then cannot be checked)."""
+    for key, value in params.namelist_options.items():
+        if nml.normalise_key(key) == "n_pol":
+            return int(value)
+    try:
+        return int(nml.read_field(site.template / "copy" / "in_main", "n_pol", int))
+    except (nml.NamelistError, OSError, ValueError, TypeError):
+        return None
+
+
+def starwall_response_name(params: ShotParams, n_pol: int | None = None) -> str:
     """File name of the archived STARWALL response for this run, under
     template/symlink/starwall/.
 
@@ -221,8 +242,42 @@ def starwall_response_name(params: ShotParams) -> str:
     response depends on the domain boundary and the wall, not on the plasma,
     so every run on that boundary shares it. Otherwise
     ``starwall-response_qa2.1_g2.300.dat``.
+
+    It also depends on the boundary's discretisation: STARWALL's N_bnd is
+    the grid's n_pol, and JOREK stops on a mismatch. A response for any
+    n_pol but LEGACY_RESPONSE_N_POL carries it: ``..._ext1.2_npol90.dat``.
     """
-    return f"starwall-response_{_case_label(params)}.dat"
+    suffix = "" if n_pol in (None, LEGACY_RESPONSE_N_POL) else f"_npol{n_pol}"
+    return f"starwall-response_{_case_label(params)}{suffix}.dat"
+
+
+def response_n_bnd(path: Path) -> int | None:
+    """N_bnd from a STARWALL response file's header, or None if the header
+    cannot be read. The header is ``#@intparam  <name padded to 24>`` then
+    the value as a little-endian int32 (JOREK's read_intparam_parallel)."""
+    marker = b"#@intparam  n_bnd"
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(8192)
+    except OSError:
+        return None
+    at = head.find(marker)
+    if at < 0 or len(head) < at + 40:
+        return None
+    return int.from_bytes(head[at + 36:at + 40], "little", signed=True)
+
+
+def _check_response_n_bnd(path: Path, n_pol: int | None) -> None:
+    """Raise ShotfileError if the response at ``path`` was made for another
+    n_pol. JOREK would stop on it too, but only once the job has queued and
+    started, and its ``stop`` exits 0."""
+    n_bnd = response_n_bnd(path)
+    if n_bnd is not None and n_pol is not None and n_bnd != n_pol:
+        raise ShotfileError(
+            f"{path} has N_bnd = {n_bnd} boundary elements but this run has "
+            f"n_pol = {n_pol}; it needs a response made for n_pol = {n_pol} "
+            "(run_jorek shotfile.py --run_sw in a folder with that n_pol)"
+        )
 
 
 def job_name(params: ShotParams) -> str:
@@ -660,13 +715,17 @@ def prepare_run(
     disk.symlink_files_in(site.template / "symlink" / "base", run_dir)
 
     if params.freeboundary and not params.allow_other_starwall and not run_sw:
-        starwall_src = site.template / "symlink" / "starwall" / starwall_response_name(params)
+        n_pol = run_n_pol(params, site)
+        starwall_src = (site.template / "symlink" / "starwall"
+                        / starwall_response_name(params, n_pol))
         if not starwall_src.is_file():
             raise FileNotFoundError(
                 f"No starwall response found for {_case_label(params)}"
-                f" ({starwall_src}). Run submit_starwall first, or set "
+                + (f", n_pol = {n_pol}" if n_pol is not None else "")
+                + f" ({starwall_src}). Run submit_starwall first, or set "
                 "allow_other_starwall=True."
             )
+        _check_response_n_bnd(starwall_src, n_pol)
         disk.symlink_file(starwall_src, run_dir / "starwall-response.dat")
 
     if template_bnd is not None:
@@ -865,7 +924,7 @@ def submit_restart(
 def submit_starwall(
     paths: RunPaths, site: Site, params: ShotParams, *, dry_run: bool = False,
 ) -> list[str]:
-    """Equilibrium then STARWALL, then archive the response.
+    """Equilibrium then STARWALL; archive the response when STARWALL ran here.
 
     The equilibrium stage is *expected* to exit non-zero here: with no
     starwall-response.dat yet (prepare_run(..., run_sw=True) skips symlinking
@@ -874,18 +933,38 @@ def submit_starwall(
     expected failure through instead of raising and skipping STARWALL
     entirely -- run_jorek.py:366-395 runs both stages unconditionally too.
 
+    STARWALL itself runs in the foreground under interactive_prelude, then
+    the response is archived (archive_starwall). With the shotfile's
+    ``starwall_jobscript`` set it is submitted instead, as a batch job with
+    that jobscript (which takes the input file as an argument, not on
+    stdin), and archive_starwall (``run_jorek --archive_sw``) is left for
+    after the job: a finer boundary (larger n_pol) makes STARWALL's dense
+    matrices grow as n_pol^2 and its time faster, too much for a login node.
+
     Fixes vs. legacy:
     - equilibrium stage tees into log_eq (matching submit_eq), not log --
       old code clobbered the main run's log with this stage's output.
-    - STARWALL runs under interactive_prelude, like the eq stage right
-      before it (run_jorek.py:385's `module load impi-interactive/1.0`) --
-      both stages run in the foreground, neither is a queued batch job.
 
     Requires prepare_run(..., run_sw=True) -- otherwise starwall-response.dat
     is already a symlink to the exact archive path this copies onto, and the
     copy raises shutil.SameFileError.
     """
     commands = []
+    if params.starwall_jobscript is not None and not (
+        site.jobscripts / params.starwall_jobscript
+    ).is_file():
+        raise FileNotFoundError(
+            f"starwall_jobscript {params.starwall_jobscript}: no such jobscript in "
+            f"{site.jobscripts}"
+        )
+    n_pol = run_n_pol(params, site)
+    archive_target = site.template / "symlink" / "starwall" / starwall_response_name(params, n_pol)
+    if archive_target.exists():
+        # checked before STARWALL runs: archiving would refuse afterwards
+        raise FileExistsError(
+            f"{archive_target} exists already; an archived response is never replaced "
+            "(other runs link to it). Move it aside by hand to make it again."
+        )
 
     eq_command = (
         f"{site.launch.interactive_prelude}\n"
@@ -893,20 +972,77 @@ def submit_starwall(
     )
     commands.append(_run(eq_command, paths.run_dir, dry_run=dry_run, check=False))
 
+    if params.starwall_jobscript is not None:
+        sw_command = (
+            f"{site.launch.batch_prelude}\n"
+            f"./submit_jorek.sh jobscripts/{params.starwall_jobscript} "
+            f"./exe/STARWALL_JOREK_Linux ./input_starwall log_sw "
+            f"sw_{_case_label(params)}" + (f"_npol{n_pol}" if n_pol is not None else "")
+        )
+        commands.append(_run(sw_command, paths.run_dir, dry_run=dry_run))
+        return commands
+
     sw_command = (
         f"{site.launch.interactive_prelude}\n"
         f"{site.launch.mpirun_cmd(site.launch.n_starwall)} "
         f"./exe/STARWALL_JOREK_Linux ./input_starwall | tee log_sw"
     )
     commands.append(_run(sw_command, paths.run_dir, dry_run=dry_run))
-
-    archive_target = site.template / "symlink" / "starwall" / starwall_response_name(params)
-    response = paths.run_dir / "starwall-response.dat"
-    if dry_run:
-        commands.append(f"copy {response} -> {archive_target}, then remove {response}")
-    else:
-        import shutil
-
-        shutil.copy2(response, archive_target)
-        response.unlink()
+    commands.append(archive_starwall(paths, site, params, dry_run=dry_run, link_back=False))
     return commands
+
+
+#: What STARWALL's log ends with when it wrote the whole response.
+STARWALL_FINISHED = "Program FINISH"
+
+
+def archive_starwall(
+    paths: RunPaths, site: Site, params: ShotParams, *, dry_run: bool = False,
+    link_back: bool = True, check_log: bool = False,
+) -> str:
+    """Copy the run folder's freshly made starwall-response.dat into
+    template/symlink/starwall/ under starwall_response_name, and remove it
+    here -- or, with ``link_back``, put a symlink to the archived copy in
+    its place, so the folder can be run with it.
+
+    Refuses (FileExistsError) to replace an archived response, and
+    (ShotfileError) to archive one whose N_bnd is not the folder's n_pol.
+    With ``check_log`` it also refuses unless log_sw ends with STARWALL's
+    "Program FINISH" (a batch job's response may be partial). Returns what
+    it did, or would do in a dry run (which, with ``check_log``, makes
+    every check but copies nothing)."""
+    n_pol = run_n_pol(params, site)
+    archive_target = site.template / "symlink" / "starwall" / starwall_response_name(params, n_pol)
+    response = paths.run_dir / "starwall-response.dat"
+    action = (f"copy {response} -> {archive_target}, then "
+              + ("link it back" if link_back else f"remove {response}"))
+    if dry_run and not check_log:
+        return action  # the foreground --run_sw's preview: nothing made yet to check
+    if response.is_symlink() or not response.is_file():
+        raise FileNotFoundError(
+            f"{response} is not a STARWALL output here"
+            + (" (it is a symlink, already archived?)" if response.is_symlink() else "")
+        )
+    if check_log:
+        log = paths.run_dir / "log_sw"
+        tail = log.read_text(errors="replace")[-4000:] if log.is_file() else ""
+        if STARWALL_FINISHED not in tail:
+            raise ShotfileError(
+                f"{log} does not end with {STARWALL_FINISHED!r}: STARWALL has not "
+                "finished (or failed), so the response is not archived"
+            )
+    _check_response_n_bnd(response, n_pol)
+    if archive_target.exists():
+        raise FileExistsError(
+            f"{archive_target} exists already; not replacing an archived response "
+            "(move it aside by hand if it should be replaced)"
+        )
+    if dry_run:
+        return action
+    import shutil
+
+    shutil.copy2(response, archive_target)
+    response.unlink()
+    if link_back:
+        fs.symlink_file(archive_target, response)
+    return action
