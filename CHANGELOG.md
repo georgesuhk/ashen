@@ -4,6 +4,40 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-10: STARWALL responses for another n_pol
+
+- A STARWALL response is made for one boundary discretisation: its N_bnd is
+  the grid's `n_pol`, and JOREK stops on a mismatch, though only after the
+  job has queued, and with exit status 0. Every response archived so far has
+  N_bnd = 60 (checked on toki: all 23).
+- The archived name now carries `n_pol` unless it is 60:
+  `starwall-response_boundary1_ext1.2_npol90.dat`. A run with
+  `namelist_options = {"n_pol": 90}` (or a template saying so) looks for
+  that file. A run at n_pol 60 keeps the old name, so existing folders and
+  their links are unchanged.
+- Preparing a run reads N_bnd from the response's header and refuses one
+  made for another n_pol. A header that cannot be read (old test fixtures)
+  is not checked.
+- New shotfile key `starwall_jobscript` (e.g. `"1node_starwall_2h"`). With
+  it, `--run_sw` exports the boundary with the equilibrium as before, then
+  submits STARWALL as a batch job instead of running it on the login node.
+  STARWALL's dense matrices grow as n_pol², which is too much for a login
+  node at n_pol 90 or more. Without the key, `--run_sw` still runs it in
+  the foreground.
+- New stage `--archive_sw`, for after the job ends. It checks that `log_sw`
+  ends with "Program FINISH" and that N_bnd is n_pol. It then copies the
+  response into `template/symlink/starwall/` and puts a link to it back in
+  the folder. It never replaces an archived response; this applies to the
+  foreground `--run_sw` too, which used to overwrite one. `--run_sw`
+  checks this before running anything. `--archive_sw` prepares nothing; use
+  it alone or with `--dry-run`, which makes every check but copies nothing.
+  A `--run_sw` that cannot start now exits non-zero.
+- On toki: jobscripts `1node_starwall_2h` and `1node_starwall_23h`
+  (p.tok.openmp, 32 ranks × 8 threads, input file as argument), and a
+  generation folder `NL_kinks/starwall_npol/boundary1_ext1.2_npol90`.
+- Not yet run: STARWALL itself at n_pol 90, and a JOREK run using its
+  response.
+
 ## 2026-12-10: n_RE keeps its sign through undershoots
 
 - `read_re_density` turns n_RE positive, because JOREK stores it with the

@@ -20,9 +20,11 @@ from ashen.runner import (
     submit_eq,
     submit_main,
     submit_restart,
+    archive_starwall,
     submit_starwall,
 )
 from ashen.log_archive import archive_current_log
+from ashen.paths import RunPaths
 from ashen.scan import ScanError, apply_plan, format_value, load_scan, plan_scan, update_cases_toml
 from ashen.shotfile import ShotfileError, load_shotfile, shotfile_text_with
 from ashen.tstep_history import harvest
@@ -99,7 +101,15 @@ def build_parser() -> argparse.ArgumentParser:
                              "nothing. With tstep_plan = True in the shotfile this happens "
                              "by itself before preparing or launching.")
     stages.add_argument("--run_eq", action="store_true", help="equilibrium, interactive")
-    stages.add_argument("--run_sw", action="store_true", help="equilibrium then STARWALL")
+    stages.add_argument("--run_sw", action="store_true",
+                        help="equilibrium then STARWALL: in the foreground, archiving the "
+                             "response at once, or with the shotfile's starwall_jobscript "
+                             "as a batch job, to archive with --archive_sw when it ends")
+    stages.add_argument("--archive_sw", action="store_true",
+                        help="after a batch STARWALL job (--run_sw with starwall_jobscript): "
+                             "check log_sw finished and the response's N_bnd is n_pol, copy "
+                             "it to template/symlink/starwall/ (never over an existing one) "
+                             "and link it back. Prepares nothing; goes alone or with --dry-run.")
     return parser
 
 
@@ -119,7 +129,9 @@ def _keep_log(run_dir: Path, *, dry_run: bool) -> None:
         error(f"time-step record not updated (the logs are kept): {exc}")
 
 
-def _submit(args, paths, site, params, *, dry_run: bool) -> None:
+def _submit(args, paths, site, params, *, dry_run: bool) -> int:
+    """Launch the stages asked for; 1 if --run_sw could not start (an
+    OSError from keeping the log propagates)."""
     if args.run_eq:
         submit_eq(paths, site, params, dry_run=dry_run)
     if args.run_i or args.run or args.run_r:
@@ -131,7 +143,29 @@ def _submit(args, paths, site, params, *, dry_run: bool) -> None:
     if args.run_r:
         submit_restart(paths, site, params, dry_run=dry_run)
     if args.run_sw:
-        submit_starwall(paths, site, params, dry_run=dry_run)
+        try:
+            commands = submit_starwall(paths, site, params, dry_run=dry_run)
+        except (FileNotFoundError, FileExistsError, ShotfileError) as exc:
+            error(f"--run_sw: {exc}")
+            return 1
+        if dry_run:
+            for command in commands:
+                print(f"  would run: {command.splitlines()[-1]}")
+        elif params.starwall_jobscript is not None:
+            print("STARWALL submitted; when the job has ended: run_jorek shotfile.py --archive_sw")
+    return 0
+
+
+def _archive_sw(args, params, site, run_dir: Path) -> int:
+    """--archive_sw: archive a batch STARWALL job's response (runner.archive_starwall)."""
+    try:
+        action = archive_starwall(RunPaths(run_dir), site, params, dry_run=args.dry_run,
+                                  link_back=True, check_log=True)
+    except (OSError, ShotfileError) as exc:
+        error(str(exc))
+        return 1
+    print(("would " if args.dry_run else "") + action)
+    return 0
 
 
 def _with_job(args, params, site):
@@ -307,7 +341,8 @@ def _run_scan(args) -> int:
             result = prepare_run(params, site, run.run_dir, run_sw=args.run_sw,
                                  legacy_density=args.legacy_density)
             print(f"  prepared {run.name}")
-            _submit(args, result.paths, site, params, dry_run=False)
+            if _submit(args, result.paths, site, params, dry_run=False):
+                failed += 1
         except (ShotfileError, NotImplementedError, FileNotFoundError, OSError) as exc:
             failed += 1
             error(f"{run.name}: {exc}")
@@ -355,6 +390,11 @@ def main(argv: list[str] | None = None) -> int:
               "launch afterwards")
         return 1
 
+    if args.archive_sw and (args.run or args.run_i or args.run_r or args.run_eq
+                            or args.run_sw or args.keep_inputs or args.legacy_density):
+        error("--archive_sw prepares and launches nothing; it goes alone (or with --dry-run)")
+        return 1
+
     if args.shot_file is None:
         build_parser().print_help()
         return 0
@@ -393,6 +433,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.suggest_tstep:
         return _suggest_tstep(args, params, site, run_dir)
+
+    if args.archive_sw:
+        return _archive_sw(args, params, site, run_dir)
 
     try:
         params = _auto_plan(args, params, site, run_dir, Path(args.shot_file))
@@ -454,9 +497,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"JOREK shot folder populated at: {run_dir}")
 
     try:
-        _submit(args, result.paths, site, params, dry_run=args.dry_run)
+        return _submit(args, result.paths, site, params, dry_run=args.dry_run)
     except OSError as exc:
         error(f"the previous log could not be kept, so nothing was launched: {exc}")
         return 1
-
-    return 0
