@@ -404,6 +404,29 @@ def test_li_series_reads_li3_and_the_plasma_s_own_where_it_can(tmp_path):
     assert np.isnan(li_series(paths, [0], f0=None).li_plasma).all()   # no F0: li3 only
 
 
+def test_li_series_reads_the_edge_q_from_the_q_profile_and_q95_from_zeroD(tmp_path):
+    from ashen.diagnostics.equilibrium import achieved_q_li, li_series
+
+    run = tmp_path / "run"
+    (run / "postproc").mkdir(parents=True)
+    paths = RunPaths(run, pad_width=6)
+    psi_n = np.linspace(0.01, 0.99, 50)
+    paths.zero_d(0).write_text("psi_axis psi_bnd R_axis li3 q95\n-1.0 0.0 1.5 1.4 -3.1\n")
+    paths.zero_d(100).write_text("psi_axis psi_bnd R_axis li3\n-1.0 0.0 1.5 1.2\n")   # no q95
+    lines = ["# Psi_n q", "# time step #000000"] + [f"{p} {-(1 + 2.5 * p)}" for p in psi_n]
+    paths.qprofile(0).write_text("\n".join(lines) + "\n")       # step 100 has no q-profile
+
+    li = li_series(paths, [0, 100], f0=None)                     # the edge q needs no F0
+    assert li.q_edge[0] == pytest.approx(1 + 2.5 * 0.99)         # |q| at the last point (edge 1.0)
+    assert np.isnan(li.q_edge[1])
+    assert li.q95[0] == pytest.approx(3.1) and np.isnan(li.q95[1])
+
+    paths.real_psi_edge.write_text("0.8\n")                    # a real plasma edge inside the domain
+    li = li_series(paths, [0], f0=3.0)
+    assert li.q_edge[0] == pytest.approx(1 + 2.5 * 0.8)
+    assert li.q_edge[0] == pytest.approx(achieved_q_li(paths, 0, f0=3.0).q_edge)
+
+
 def test_ratio_map_figure_puts_li_under_the_map_on_the_same_time_axis(tmp_path):
     from matplotlib.figure import Figure
 
@@ -429,6 +452,31 @@ def test_ratio_map_figure_puts_li_under_the_map_on_the_same_time_axis(tmp_path):
 
     assert plot_current_ratio_map(ratio_map, tmp_path / "f" / "r.png", li=li).is_file()
     assert len(ratio_map_figure(Figure(), ratio_map).axes) == 2      # without li: as before
+
+
+def test_ratio_map_figure_puts_the_edge_q_under_li_when_there_is_one(tmp_path):
+    from matplotlib.figure import Figure
+
+    from ashen.diagnostics.equilibrium import LiSeries
+    from ashen.plotting.re_current import plot_current_ratio_map, ratio_map_figure
+
+    _, paths = _folder(tmp_path)
+    ratio_map = rc.current_ratio_map(rc.current_density_series(paths, STEPS))
+    li = LiSeries(STEPS, np.array([1.5, 1.4, 1.2]), np.full(3, np.nan),
+                  np.array([3.1, 3.0, np.nan]), np.array([3.4, 3.3, 3.2]))
+    fig = ratio_map_figure(Figure(layout="constrained"), ratio_map, [0.0, 1e-4, 2e-4], li=li)
+    ax_map, ax_li, ax_q, _bar = fig.axes
+    assert ax_q.get_xlabel() == "t [ms]" and ax_li.get_xlabel() == "" and ax_map.get_xlabel() == ""
+    assert ax_map.get_shared_x_axes().joined(ax_map, ax_q)
+    lines = {line.get_label(): line for line in ax_q.get_lines()}
+    assert len(lines) == 2
+    q95 = next(l for name, l in lines.items() if "q_{95}" in name)
+    np.testing.assert_allclose(q95.get_ydata(), [3.4, 3.3, 3.2])
+    np.testing.assert_allclose(q95.get_xdata(), [0.0, 0.1, 0.2])
+
+    no_q = LiSeries(STEPS, np.array([1.5, 1.4, 1.2]), np.full(3, np.nan), np.full(3, np.nan), np.full(3, np.nan))
+    assert len(ratio_map_figure(Figure(layout="constrained"), ratio_map, None, li=no_q).axes) == 3   # map, l_i, bar
+    assert plot_current_ratio_map(ratio_map, tmp_path / "f" / "q.png", li=li).is_file()
 
 
 # --- the current inside the plasma edge only ---------------------------------------

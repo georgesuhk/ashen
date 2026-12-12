@@ -14,7 +14,7 @@ from ashen.diagnostics.re_current import CurrentDensity, CurrentTotals, RatioMap
 from ashen.plotting import DEFAULT_DPI, style
 
 __all__ = [
-    "COLORS", "RATIO_RANGE", "SPECIES", "draw_current_density", "draw_current_ratio_map", "draw_li",
+    "COLORS", "RATIO_RANGE", "SPECIES", "draw_current_density", "draw_current_ratio_map", "draw_li", "draw_q_edge", "has_q_edge",
     "draw_current_totals", "plot_current_ratio_map", "plot_re_current", "ratio_map_figure", "re_current_figure",
 ]
 
@@ -206,13 +206,35 @@ def draw_li(ax, li, x) -> None:
     ax.grid(True, linestyle=":", alpha=0.4)
 
 
+def has_q_edge(li) -> bool:
+    """Whether an equilibrium.LiSeries carries any edge q or q95 to draw."""
+    return li is not None and any(
+        v is not None and np.isfinite(v).any() for v in (getattr(li, "q_edge", None), getattr(li, "q95", None))
+    )
+
+
+def draw_q_edge(ax, li, x) -> None:
+    """The edge q against the map's x axis: at the plasma edge from the
+    q-profile caches and, dashed, JOREK's zeroD q95 (whole domain)."""
+    if li.q_edge is not None and np.isfinite(li.q_edge).any():
+        ax.plot(x, li.q_edge, color="#2a78d6", marker="o", markersize=3,
+                label=r"$q_\mathrm{edge}$, at the plasma edge (q-profile)")
+    if li.q95 is not None and np.isfinite(li.q95).any():
+        ax.plot(x, li.q95, color="#52514e", marker="o", markersize=3, ls="--",
+                label=r"$q_{95}$, JOREK zeroD (whole domain)")
+    ax.legend(frameon=False, fontsize=8)
+    ax.set_ylabel(r"$q_\mathrm{edge}$")
+    ax.grid(True, linestyle=":", alpha=0.4)
+
+
 def ratio_map_figure(
     fig, ratio_map: RatioMap, time=None, *, real_psi_edge: float = 1.0, li=None,
 ):
     """The ratio map with its colour bar on ``fig``. ``time`` (seconds, one
     per step) is the x axis when every step has one, else the step index.
     ``li`` (an equilibrium.LiSeries for the map's steps) adds l_i against
-    the same axis in a panel underneath."""
+    the same axis in a panel underneath, and the edge q (has_q_edge) in one
+    more panel under that."""
     if len(ratio_map.steps) < 2:
         ax = fig.subplots()
         ax.text(0.5, 0.5, "the ratio map needs currdens / recurrdens profiles at two steps "
@@ -223,13 +245,17 @@ def ratio_map_figure(
     xlabel = "t [ms]" if by_time else "Time step"
     if li is None:
         ax, axes = fig.subplots(), None
+    elif has_q_edge(li):
+        ax, ax_li, ax_q = axes = fig.subplots(3, 1, sharex=True, height_ratios=[3, 1, 1])
     else:
         ax, ax_li = axes = fig.subplots(2, 1, sharex=True, height_ratios=[3, 1])
     pcm = draw_current_ratio_map(ax, ratio_map, x, xlabel="" if axes is not None else xlabel,
                                  real_psi_edge=real_psi_edge)
     if axes is not None:
         draw_li(ax_li, li, x)
-        ax_li.set_xlabel(xlabel)
+        if len(axes) == 3:
+            draw_q_edge(ax_q, li, x)
+        axes[-1].set_xlabel(xlabel)
     # on both panels, so the colour bar takes the same width from each and
     # their time axes stay lined up
     bar = fig.colorbar(pcm, ax=ax if axes is None else list(axes), extend="both")
@@ -254,7 +280,7 @@ def plot_current_ratio_map(
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if figsize is None:
-        figsize = (8, 5) if li is None else (8, 6.4)
+        figsize = (8, 5) if li is None else (8, 7.6) if has_q_edge(li) else (8, 6.4)
     with style():
         fig = plt.figure(figsize=figsize, layout="constrained")
         ratio_map_figure(fig, ratio_map, time, real_psi_edge=real_psi_edge, li=li)
