@@ -268,6 +268,22 @@ def test_relative_paths_in_queued_plan(run_dir, slurm):
     assert Path(plan.work_dir, os.path.relpath(plan.exe, plan.work_dir)).resolve() == plan.exe.resolve()
 
 
+def test_links_hold_when_the_ptrace_folder_is_a_link_elsewhere(run_dir, slurm, tmp_path):
+    """<run>/ptrace as a symlink to another filesystem (scratch): every staged
+    link and the queued exe path must still reach their targets, though `..`
+    is followed from the folder's real place."""
+    elsewhere = tmp_path / "scratch" / "deep" / "ptrace"
+    elsewhere.mkdir(parents=True)
+    (run_dir / "ptrace").symlink_to(elsewhere, target_is_directory=True)
+    plan, _ = _queue(run_dir, slurm)
+    assert os.path.realpath(plan.work_dir).startswith(str(elsewhere.resolve()))
+    for name, target in plan.links:
+        link = plan.work_dir / name
+        assert link.is_symlink() and link.resolve() == Path(target).resolve(), name
+    exe = (plan.work_dir / "sbatch_args.txt").read_text().split()[-4]
+    assert (Path(os.path.realpath(plan.work_dir)) / exe).resolve() == plan.exe.resolve()
+
+
 # --- the trace folder's label ------------------------------------------------------
 
 

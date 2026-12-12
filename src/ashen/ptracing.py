@@ -8,7 +8,10 @@ Each ptrace runs in its own folder, ``<run>/ptrace/<executable name>/``
 energy and marker count (ptrace_dir), so one trace does not overwrite
 another.
 Restarts, the namelist and profile files are symlinked in, relative to the
-folder, so the run can still be moved or renamed; the restart links are
+folder, so the run can still be moved or renamed. The relative path runs
+between the *resolved* folder and target (_relative_link), so the links also
+hold when ``<run>/ptrace`` is itself a link to another filesystem (e.g.
+scratch, to keep big ptrace_diag.h5 files off a quota); the restart links are
 removed again once the program exits, leaving only what it produced. A particle file for a program that
 reads one is *copied*: the program overwrites part_restart.h5 with its
 final state, and through a symlink that would clobber the original.
@@ -456,7 +459,7 @@ def plan_ptrace(
                 site.launch.batch_prelude,
                 " ".join(shlex.quote(word) for word in (
                     "sbatch", "--parsable", str(jobscript),
-                    os.path.relpath(exe, work_dir), namelist.name, LOG_FILE,
+                    _relative_link(exe, work_dir), namelist.name, LOG_FILE,
                     _job_name(case, run_dir),
                 )),
             ) if line
@@ -558,6 +561,14 @@ def _is_managed(entry: Path, plan: PtracePlan, previously_copied: list[str]) -> 
     )
 
 
+def _relative_link(target: Path | str, folder: Path | str) -> str:
+    """The path from `folder` to `target` for a symlink in `folder` (or a
+    command run there). Taken between the resolved paths: the kernel follows
+    ``..`` from where the folder really is, so a path worked out from the
+    unresolved ones breaks when the folder sits behind a symlink."""
+    return os.path.relpath(os.path.realpath(target), os.path.realpath(folder))
+
+
 def stage(plan: PtracePlan) -> None:
     """Populate the ptrace folder, clearing only what a trace put there before.
 
@@ -571,7 +582,7 @@ def stage(plan: PtracePlan) -> None:
         if _is_managed(entry, plan, previously_copied):
             entry.unlink()
     for name, target in plan.links:
-        (work_dir / name).symlink_to(os.path.relpath(target, work_dir))
+        (work_dir / name).symlink_to(_relative_link(target, work_dir))
     for name, source in plan.copies:
         shutil.copy2(source, work_dir / name)
     for name, text in plan.writes:

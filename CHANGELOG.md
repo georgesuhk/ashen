@@ -4,6 +4,23 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-12: trace folders can live on another filesystem
+
+- A run's `ptrace/` folder may now be a symlink to somewhere else, such as
+  `/tokp/scratch/$USER`. ptrace_diag.h5 files (tens of GB while a trace runs)
+  then stay off the work quota.
+  - Before, the links ashen puts in a trace folder (restarts, in_main,
+    profiles) and the exe path in the sbatch command were relative paths
+    worked out from the unresolved folder. The kernel follows `..` from the
+    folder's real place, so behind a symlink every link broke.
+  - Now both are taken between the resolved paths. Nothing changes for a
+    trace folder that is not behind a link.
+- How to use: `mkdir -p <scratch>/<run>/ptrace && ln -s <scratch>/<run>/ptrace <run>/ptrace`
+  before the first `ptrace --run`. Move an existing `ptrace/` folder first;
+  its old links would need restaging (a rerun restages them).
+- Tested with a stand-in run whose `ptrace/` links to another directory.
+  Not yet run on toki.
+
 ## 2026-12-12: edge q against time under l_i
 
 - The thermal/runaway current ratio figure (case_viewer, and
