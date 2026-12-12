@@ -4,6 +4,20 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-12: edge q against time under l_i
+
+- The thermal/runaway current ratio figure (case_viewer, and
+  `plot --diag re_current`) has a third panel under l_i: the edge q
+  against the same time axis.
+  - Solid: q at the plasma edge (psi_N = real_psi_edge), from each step's
+    q-profile cache. This is the same value as the q_edge achieved_q_li
+    gives, and it does not need F0.
+  - Dashed: JOREK's zeroD q95, which covers the whole domain, like li3.
+- `diagnostics.equilibrium.LiSeries` has two new fields, `q_edge` and
+  `q95`, with nan where a step has no cache. They default to None, so
+  existing `LiSeries(steps, li3, li_plasma)` calls are unchanged.
+- Without either, the figure keeps its two panels, as before.
+
 ## 2026-12-10: STARWALL responses for another n_pol
 
 - A STARWALL response is made for one boundary discretisation: its N_bnd is

@@ -1412,11 +1412,11 @@ def re_current_figure(
 def re_current_ratio_figure(run_dir: Path | str, *, coords_var: str = "Psi_N"):
     """thermal / runaway current density against time and ``coords_var``
     (psi_N or R), as a colour map over every gathered step, with l_i
-    against time underneath (plotting.re_current)."""
+    against time underneath and the edge q under that (plotting.re_current)."""
     from matplotlib.figure import Figure
 
     from ashen.diagnostics import re_current as rc
-    from ashen.plotting.re_current import ratio_map_figure
+    from ashen.plotting.re_current import has_q_edge, ratio_map_figure
 
     paths = _paths(run_dir)
     steps = re_current_steps(run_dir, coords_var)
@@ -1426,9 +1426,9 @@ def re_current_ratio_figure(run_dir: Path | str, *, coords_var: str = "Psi_N"):
         f0 = _f0(Path(run_dir))
     except Exception:
         f0 = None                        # then only JOREK's own li3 is drawn
-    fig = Figure(figsize=(9, 6.2), layout="constrained")
-    ratio_map_figure(fig, ratio_map, totals.time, real_psi_edge=_real_psi_edge(paths),
-                     li=li_series(paths, ratio_map.steps, f0=f0))
+    li = li_series(paths, ratio_map.steps, f0=f0)
+    fig = Figure(figsize=(9, 7.6 if has_q_edge(li) else 6.2), layout="constrained")
+    ratio_map_figure(fig, ratio_map, totals.time, real_psi_edge=_real_psi_edge(paths), li=li)
     if len(ratio_map.steps) >= 2:          # else the figure holds only a message
         by_time = bool(np.isfinite(np.asarray(totals.time, dtype=float)).all())
         _step_time_axis(fig.axes[0], run_dir, "time" if by_time else "step")

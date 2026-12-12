@@ -95,16 +95,37 @@ class LiSeries:
     #: cylinder definition (cylinder_li). nan where the step has no
     #: q-profile cache, or ``f0`` was not given.
     li_plasma: np.ndarray
+    #: q at the plasma edge (psi_N = real_psi_edge), interpolated in the
+    #: step's q-profile cache, as achieved_q_li's q_edge; needs no F0. nan
+    #: where the step has no q-profile cache.
+    q_edge: np.ndarray | None = None
+    #: JOREK's zeroD ``q95`` (whole domain, like li3). nan where absent.
+    q95: np.ndarray | None = None
 
 
 def li_series(paths: RunPaths, steps: list[int], *, f0: float | None = None) -> LiSeries:
-    """l_i against step from the zeroD and q-profile caches. Gathers nothing."""
+    """l_i, and the edge q and q95, against step from the zeroD and q-profile
+    caches. Gathers nothing."""
     li3 = np.full(len(steps), np.nan)
     li_plasma = np.full(len(steps), np.nan)
+    q_edge = np.full(len(steps), np.nan)
+    q95 = np.full(len(steps), np.nan)
+    try:
+        real_psi_edge = read_float(paths.real_psi_edge)
+    except (OSError, ValueError):
+        real_psi_edge = 1.0
     for i, step in enumerate(steps):
         try:
-            li3[i] = read_zeroD(paths.zero_d(step)).get("li3", np.nan)
+            zero_d = read_zeroD(paths.zero_d(step))
+            li3[i] = zero_d.get("li3", np.nan)
+            q95[i] = abs(zero_d.get("q95", np.nan))
         except (OSError, ValueError):
+            pass
+        try:
+            psi_n_q, q_raw = read_qprofile(paths.qprofile(step))
+            if psi_n_q.size >= 2:
+                q_edge[i] = float(np.interp(min(real_psi_edge, float(psi_n_q[-1])), psi_n_q, np.abs(q_raw)))
+        except (OSError, ValueError, IndexError):
             pass
         if f0 is not None:
             try:
@@ -113,4 +134,4 @@ def li_series(paths: RunPaths, steps: list[int], *, f0: float | None = None) -> 
                 achieved = None
             if achieved is not None:
                 li_plasma[i] = achieved.li
-    return LiSeries(list(steps), li3, li_plasma)
+    return LiSeries(list(steps), li3, li_plasma, q_edge, q95)
