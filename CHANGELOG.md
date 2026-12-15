@@ -4,6 +4,22 @@ What changed in ashen, newest first. Each entry gives the commit, what it
 does, and how to use it. The README has the full reference for every key
 and flag named here.
 
+## 2026-12-15: STARWALL responses for other toroidal harmonics
+
+- The archived STARWALL response's name now records its n set when it is
+  not n = 1, 2: `starwall-response_boundary1_ext1.2_n1-5.dat`
+  (`..._npol80_n1-5.dat` with n_pol). Responses for n = 1, 2 keep their old
+  names, so existing runs' links are unchanged.
+  - Why: our response holds only n = 1, 2, so in ntor7/ntor11 runs n >= 3
+    had no vacuum response (a fixed boundary at the grid edge). A response
+    for more n needs its own file, and runs must find the right one.
+- How to use: `starwall_options = {"n_harm": 5, "n_tor": [1, 2, 3, 4, 5]}`
+  in the shotfile, both to make the response (`--run_sw`, `--archive_sw`)
+  and in the runs that use it. `n_tor` without a matching `n_harm`, or
+  `n_harm` alone other than 2, is refused. The batch job name gets the same
+  suffix.
+- Tested: `tests/unit/test_starwall_n_set.py`; full suite 2120 passed.
+
 ## 2026-12-12: trace folders can live on another filesystem
 
 - A run's `ptrace/` folder may now be a symlink to somewhere else, such as
