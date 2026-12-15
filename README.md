@@ -216,6 +216,18 @@ bnd_file   = "boundary1.dat"
   submitted as a batch job, and `run_jorek shotfile.py --archive_sw`
   archives it after the job ends. That checks that `log_sw` finished and
   N_bnd = n_pol, never replaces an archived response, and links it back.
+- **The toroidal harmonics are in the name** unless they are n = 1, 2 (the
+  template `input_starwall`, and every response made before 2026-12-15):
+  `starwall-response_boundary1_ext1.2_n1-5.dat`, or `..._npol80_n1-5.dat`
+  with n_pol. Set them in the shotfile as
+  `starwall_options = {"n_harm": 5, "n_tor": [1, 2, 3, 4, 5]}`, both in the
+  folder that makes the response and in every run that uses it: JOREK
+  couples to the wall only the n the response holds, and leaves any other
+  n with the fixed boundary at the grid edge, which acts like an ideal wall.
+  `n_tor` must be distinct n >= 1 in increasing order, and `n_harm` must
+  equal its length (STARWALL reads only the first `n_harm` entries).
+  A non-contiguous set is written `_n1_3_5`. The batch job name carries the
+  same suffix.
 - The name does not record the wall. After changing `input_starwall`,
   `R_geo` or `Z_geo`, or the contents of the boundary file, move the old
   response aside and run `--run_sw` again: JOREK checks only the number of

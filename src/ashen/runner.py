@@ -246,9 +246,64 @@ def starwall_response_name(params: ShotParams, n_pol: int | None = None) -> str:
     It also depends on the boundary's discretisation: STARWALL's N_bnd is
     the grid's n_pol, and JOREK stops on a mismatch. A response for any
     n_pol but LEGACY_RESPONSE_N_POL carries it: ``..._ext1.2_npol90.dat``.
+
+    It depends on the toroidal harmonics too: JOREK couples to the wall only
+    the n a response holds. A response for any n set but
+    LEGACY_RESPONSE_N_TOR carries it: ``..._ext1.2_n1-5.dat``.
     """
+    return f"starwall-response_{_case_label(params)}{_response_suffix(params, n_pol)}.dat"
+
+
+#: n set of every STARWALL response archived before the n set entered the
+#: name (2026-12-15): the template input_starwall's n_tor = 1,2.
+LEGACY_RESPONSE_N_TOR = (1, 2)
+
+
+def response_n_tor(params: ShotParams) -> tuple[int, ...]:
+    """Toroidal harmonics the run's STARWALL response holds: starwall_options'
+    n_tor, else the template's LEGACY_RESPONSE_N_TOR.
+
+    n_tor without a matching n_harm is refused: STARWALL reads only the
+    first n_harm entries of n_tor, so the response would silently hold
+    fewer harmonics than its name says."""
+    options = {nml.normalise_key(k): v for k, v in params.starwall_options.items()}
+    if "n_tor" not in options:
+        if "n_harm" in options and int(options["n_harm"]) != len(LEGACY_RESPONSE_N_TOR):
+            raise ShotfileError(
+                f"starwall_options sets n_harm = {options['n_harm']} without n_tor; "
+                "set n_tor as well"
+            )
+        return LEGACY_RESPONSE_N_TOR
+    raw = options["n_tor"]
+    values = raw.replace(",", " ").split() if isinstance(raw, str) else (
+        list(raw) if isinstance(raw, (list, tuple)) else [raw])
+    try:
+        n_tor = tuple(int(v) for v in values)
+    except (TypeError, ValueError) as exc:
+        raise ShotfileError(f"starwall_options n_tor = {raw!r}: not a list of integers") from exc
+    if "n_harm" not in options or int(options["n_harm"]) != len(n_tor):
+        raise ShotfileError(
+            f"starwall_options n_tor = {raw!r} needs n_harm = {len(n_tor)} "
+            f"(got {options.get('n_harm', 'none')})"
+        )
+    if len(set(n_tor)) != len(n_tor) or list(n_tor) != sorted(n_tor) or min(n_tor) < 1:
+        raise ShotfileError(
+            f"starwall_options n_tor = {raw!r}: give distinct n >= 1 in increasing order"
+        )
+    return n_tor
+
+
+def _response_suffix(params: ShotParams, n_pol: int | None) -> str:
+    """What sets a response apart besides its boundary: n_pol unless
+    LEGACY_RESPONSE_N_POL, then the n set unless LEGACY_RESPONSE_N_TOR
+    (``_n1-5`` for a contiguous set, else ``_n1_3_5``)."""
     suffix = "" if n_pol in (None, LEGACY_RESPONSE_N_POL) else f"_npol{n_pol}"
-    return f"starwall-response_{_case_label(params)}{suffix}.dat"
+    n_tor = response_n_tor(params)
+    if n_tor != LEGACY_RESPONSE_N_TOR:
+        contiguous = list(n_tor) == list(range(n_tor[0], n_tor[-1] + 1))
+        suffix += (f"_n{n_tor[0]}-{n_tor[-1]}" if contiguous and len(n_tor) > 1
+                   else "_n" + "_".join(str(n) for n in n_tor))
+    return suffix
 
 
 def response_n_bnd(path: Path) -> int | None:
@@ -978,6 +1033,7 @@ def submit_starwall(
             f"./submit_jorek.sh jobscripts/{params.starwall_jobscript} "
             f"./exe/STARWALL_JOREK_Linux ./input_starwall log_sw "
             f"sw_{_case_label(params)}" + (f"_npol{n_pol}" if n_pol is not None else "")
+            + _response_suffix(params, None)
         )
         commands.append(_run(sw_command, paths.run_dir, dry_run=dry_run))
         return commands
